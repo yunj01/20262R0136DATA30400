@@ -1,0 +1,17 @@
+# Dataset (download separately, see README)
+data/*
+!data/README.md
+
+# Generated artifacts
+outputs/
+submissions/*.csv
+models/
+*.pt
+*.npy
+*.pkl
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv*/
