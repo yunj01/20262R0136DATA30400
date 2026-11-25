@@ -4,6 +4,7 @@ Loss: CachedMultipleNegativesRankingLoss (in-batch negatives + one BM25 hard neg
 GradCache so a large batch fits in 8GB GPU memory).
 """
 import argparse
+import json
 import random
 
 import numpy as np
@@ -43,11 +44,20 @@ def main():
                         help="bm25: BM25 hard negatives; stage1: negatives mined from cached hybrid candidates")
     parser.add_argument("--base", default=BASE_MODEL)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--pseudo", default=None,
+                        help="JSON list of {query_id, item_id} pseudo-labels for test instances (self-training)")
+    parser.add_argument("--batch-size", type=int, default=64)
     args = parser.parse_args()
 
     set_seed()
-    catalog, train, _ = load_data()
+    catalog, train, test = load_data()
     instances = train if args.full else split_train_val(train)[0]
+    if args.pseudo:
+        # Self-training (P2): add confidently matched test instances as extra (reviews, item) pairs
+        pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(args.pseudo, encoding="utf-8"))}
+        extra = [dict(x, item_id=pseudo[x["query_id"]]) for x in test if x["query_id"] in pseudo]
+        print(f"Adding {len(extra)} pseudo-labeled test instances")
+        instances = instances + extra
     id2item = {c["item_id"]: c for c in catalog}
     if args.neg_source == "bm25":
         negs = bm25_hard_negatives(instances, catalog)
@@ -72,7 +82,7 @@ def main():
     targs = SentenceTransformerTrainingArguments(
         output_dir=str(OUTPUT_DIR / "biencoder_ckpt"),
         num_train_epochs=args.epochs,
-        per_device_train_batch_size=64,
+        per_device_train_batch_size=args.batch_size,
         learning_rate=2e-5,
         warmup_ratio=0.1,
         fp16=True,

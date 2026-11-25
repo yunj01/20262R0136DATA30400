@@ -24,19 +24,23 @@ class HybridRetriever:
         self.item_ids = [c["item_id"] for c in catalog]
         texts = [item_text(c) for c in catalog]
         self.bm25 = BM25(*bm25_params).fit(texts)
-        self.encoder = load_encoder(encoder_path, max_seq_length=384)
-        self.doc_emb = torch.from_numpy(encode(self.encoder, texts, max_seq_length=384)).to(DEVICE)
+        # One or more bi-encoders (comma-separated paths); their z-scored dense scores are averaged.
+        self.encoders = [load_encoder(p, max_seq_length=384) for p in str(encoder_path).split(",")]
+        self.doc_embs = [torch.from_numpy(encode(e, texts, max_seq_length=384)).to(DEVICE) for e in self.encoders]
 
     def score_chunks(self, instances):
         """Yield (start, bm25 [c, N], dense [c, N]) score matrices."""
         import torch
-        q_emb = encode(self.encoder, [query_text(x, DENSE_QUERY_MAX_WORDS) for x in instances], max_seq_length=384)
+        queries = [query_text(x, DENSE_QUERY_MAX_WORDS) for x in instances]
+        q_embs = [encode(e, queries, max_seq_length=384) for e in self.encoders]
         for start in range(0, len(instances), CHUNK):
             batch = instances[start:start + CHUNK]
             bm = self.bm25.score([query_text(x) for x in batch], binary=False)
-            q = torch.from_numpy(q_emb[start:start + CHUNK]).to(DEVICE)
-            de = (q @ self.doc_emb.T).float().cpu().numpy()
-            yield start, bm, de
+            de = 0
+            for q_emb, d_emb in zip(q_embs, self.doc_embs):
+                q = torch.from_numpy(q_emb[start:start + CHUNK]).to(DEVICE)
+                de = de + zscore((q @ d_emb.T).float().cpu().numpy())
+            yield start, bm, de / len(self.encoders)
 
     def candidates(self, instances, w, n=100, exclude_mask=None):
         """Top-n item indices and their hybrid scores for each instance."""

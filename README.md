@@ -39,5 +39,14 @@ Validation: 2,000 instances held out from `train_gold.json` (seed 42), Recall@10
 | Hybrid z(BM25)*0.2 + z(dense)*0.8 | 0.6405 | | |
 | + category match from label propagation (k-NN + store graph) | 0.6405 (no gain) | | |
 | + cross-encoder re-rank, ListNet (MiniLM-L6, top-50), fused with stage-1 | 0.6700 | | |
+| Bi-encoder v2 (stage-1 mined hard negatives) -> hybrid | 0.6365 | | |
+| Re-ranker MiniLM-L12, per-review truncation (40 words), fused | 0.6880 | | |
+| Self-training: bi-encoder + 4,212 pseudo-labeled test instances (val precision 0.80) -> hybrid | 0.6465 | | |
+| + L12 re-rank (top-50), fused | 0.6905 | | |
+| Re-rank depth 100 instead of 50 | 0.6885 | | |
+| 3 bi-encoder ensemble in stage-1 | 0.6450 | | |
+| Re-ranker ELECTRA-base | 0.6910 | | |
+| L12 + ELECTRA re-ranker ensemble | 0.6980 | | |
+| L12 fused + dual-softmax competition across instances (tau=2, gamma=1) | 0.7050 | | |
 
 Run: `python src/run_bm25.py [--exclude-train]`
