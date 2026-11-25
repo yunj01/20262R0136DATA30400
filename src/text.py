@@ -23,6 +23,13 @@ def review_texts(instance):
     return [_VIDEO_RE.sub(" ", r["text"]) for r in instance["reviews"]]
 
 
-def query_text(instance):
-    """All five reviews joined into a single query string."""
-    return " ".join(review_texts(instance))
+def query_text(instance, max_words=None):
+    """All five reviews joined into a single query string.
+
+    max_words: if set, each review is cut to this many words so that every review
+    survives the encoder's token limit (otherwise long early reviews crowd out later ones).
+    """
+    texts = review_texts(instance)
+    if max_words:
+        texts = [" ".join(t.split()[:max_words]) for t in texts]
+    return " ".join(texts)

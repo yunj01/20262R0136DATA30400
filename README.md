@@ -31,6 +31,13 @@ Validation: 2,000 instances held out from `train_gold.json` (seed 42), Recall@10
 
 | Method | Val R@10 | Val R@10 (exclude train) | Kaggle R@10 |
 |---|---|---|---|
-| BM25, 5 reviews concatenated (k1=1.5, b=1.0) | 0.4370 | 0.5240 | |
+| BM25, 5 reviews concatenated (k1=1.5, b=1.0) | 0.4370 | 0.5240 | 0.4605 |
+| BM25, each review searched separately, scores summed | 0.4000 | 0.4860 | |
+| Contriever (msmarco) zero-shot | 0.4165 | | |
+| Bi-encoder fine-tuned (CachedMNRL + BM25 hard negative, 2 ep) | 0.5885 | | |
+| + per-review truncation of the query (60 words/review) | 0.6035 | | |
+| Hybrid z(BM25)*0.2 + z(dense)*0.8 | 0.6405 | | |
+| + category match from label propagation (k-NN + store graph) | 0.6405 (no gain) | | |
+| + cross-encoder re-rank, ListNet (MiniLM-L6, top-50), fused with stage-1 | 0.6700 | | |
 
 Run: `python src/run_bm25.py [--exclude-train]`
