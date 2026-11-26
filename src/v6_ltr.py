@@ -1,0 +1,163 @@
+"""v6 step 2: learned fusion with LightGBM LambdaRank (lecture: learning to rank).
+
+Training data = re-ranking pools of held-out queries, labels = gold product.
+  valA3 : 3-review query, held-out product has no known reviews        (simulates unseen test products)
+  valB  : same 3-review query, held-out product has 2 known reviews    (simulates seen test products)
+Evaluation = 5-fold cross-validation grouped by held-out instance.
+
+Two shortcut guards:
+ 1. Split identification. A ranker trained on a mixture of "gold never has reviews" (A) and "gold has reviews"
+    (B) queries learns opposite rules for the two; if it can tell the splits apart (e.g. 5-review vs 3-review
+    queries change score scales) its CV score is inflated and the rule it applies to test is arbitrary.
+    Both training splits therefore use identical 3-review queries, only per-query normalised features
+    (z-scores / ranks) are used, and the split-identification accuracy is reported (should be ~0.5).
+ 2. Known-review count. In valB the held-out product has 2 known reviews while others have 5, so features that
+    grow with the number of known reviews are excluded (no BM25 over known reviews) and the time/rating
+    features of every product are computed from 2 known reviews.
+The original valA (5-review queries, 5 known reviews, like test) is scored out-of-fold as a shift check.
+"""
+import argparse
+
+import lightgbm as lgb
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GroupKFold, cross_val_score
+
+from common import OUTPUT_DIR, SEED, load_data, set_seed, split_train_val, write_submission
+from dedup import dual_softmax
+from retrieve import zscore
+from v4 import recall10
+from v5 import bonus_z, meta_features, review_meta
+
+FEATURES = ["z_bm25_meta", "z_dense_gcn", "has_reviews", "z_time", "rank_time", "rating",
+            "z_ce_meta", "z_ce_rev", "rank_ce_meta", "rank_ce_rev", "stage1_rank", "n_has",
+            "z_min_gap", "rank_min_gap", "near30", "near7"]
+
+
+def days(x, sub=None):
+    return np.array([r["timestamp"] / 8.64e7 for i, r in enumerate(x["reviews"]) if sub is None or i in sub])
+
+
+def pair_time_features(idx, q_days, known_days):
+    """Per candidate with known reviews: min pairwise log-gap, fraction of query reviews within 30 / 7 days
+    of a known review. Known-review counts are equal within a split (2 in validation, 5 in test), and the
+    features are used as per-query z-scores / ranks or fractions."""
+    mg = np.full(idx.shape, np.nan, np.float32)
+    n30 = np.full(idx.shape, np.nan, np.float32)
+    n7 = np.full(idx.shape, np.nan, np.float32)
+    for i, qd in enumerate(q_days):
+        for j, c in enumerate(idx[i].tolist()):
+            kd = known_days.get(c)
+            if kd is None:
+                continue
+            g = np.abs(qd[:, None] - kd[None, :]).min(1)
+            mg[i, j] = -np.log1p(g.min())
+            n30[i, j] = (g <= 30).mean()
+            n7[i, j] = (g <= 7).mean()
+    return mg, n30, n7
+
+
+def rank_in_row(x):
+    """Rank (0 = best) among finite entries in each row, nan where x is nan."""
+    r = np.argsort(np.argsort(-np.where(np.isfinite(x), x, -np.inf), 1), 1).astype(np.float32)
+    return np.where(np.isfinite(x), r, np.nan)
+
+
+def build(s, known_meta, qmeta, q_days, known_days):
+    cand, feat = np.load(OUTPUT_DIR / f"v6_{s}_cand.npy"), np.load(OUTPUT_DIR / f"v6_{s}_feat.npy")
+    o = np.load(OUTPUT_DIR / f"v6_{s}_top.npy")
+    idx = np.take_along_axis(cand, o, 1)
+    f = np.take_along_axis(feat, o[:, :, None], 1)
+    ce = np.load(OUTPUT_DIR / f"v6_ce_{s}.npy")
+    t, r = meta_features(idx, qmeta, known_meta)
+    has = np.isin(idx, list(known_meta)).astype(np.float32)
+    pos = np.broadcast_to(np.arange(idx.shape[1], dtype=np.float32), idx.shape)
+    cols = [zscore(f[:, :, 0]), zscore(f[:, :, 2]), has, bonus_z(t), rank_in_row(t), r,
+            zscore(ce[:, :, 0]), zscore(ce[:, :, 1]), rank_in_row(ce[:, :, 0]), rank_in_row(ce[:, :, 1]), pos,
+            np.broadcast_to(has.sum(1, keepdims=True), idx.shape)]
+    mg, n30, n7 = pair_time_features(idx, q_days, known_days)
+    cols += [bonus_z(mg), rank_in_row(mg), n30, n7]
+    return idx, np.stack(cols, -1).astype(np.float32)
+
+
+PARAMS = dict(objective="lambdarank", metric="ndcg", ndcg_eval_at=[10], learning_rate=0.05, num_leaves=31,
+              min_data_in_leaf=50, feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1,
+              lambdarank_truncation_level=20, verbose=-1, seed=SEED)
+
+
+def fit(X, y, n_rounds):
+    n, k, d = X.shape
+    keep = y.any(1)  # queries without the gold in the pool carry no ranking signal
+    ds = lgb.Dataset(X[keep].reshape(-1, d), y[keep].reshape(-1), group=[k] * int(keep.sum()),
+                     feature_name=FEATURES)
+    return lgb.train(PARAMS, ds, num_boost_round=n_rounds)
+
+
+def predict(m, X):
+    return m.predict(X.reshape(-1, X.shape[-1])).reshape(X.shape[:2])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rounds", type=int, default=300)
+    parser.add_argument("--cv-only", action="store_true")
+    args = parser.parse_args()
+    set_seed()
+    catalog, train, test = load_data()
+    tr, va = split_train_val(train)
+    ids = [c["item_id"] for c in catalog]
+    id2idx = {x: i for i, x in enumerate(ids)}
+    gold = np.array([id2idx[x["item_id"]] for x in va])
+
+    m5 = {id2idx[x["item_id"]]: review_meta(x) for x in tr}
+    m2 = {id2idx[x["item_id"]]: review_meta(x, [0, 1]) for x in tr}  # 2 known reviews for every product
+    m2B = dict(m2)
+    for x in va:
+        m2B[id2idx[x["item_id"]]] = review_meta(x, [3, 4])
+    q3 = [review_meta(x, [0, 1, 2]) for x in va]
+    d5 = {id2idx[x["item_id"]]: days(x) for x in tr}
+    d2 = {id2idx[x["item_id"]]: days(x, [0, 1]) for x in tr}
+    d2B = dict(d2)
+    for x in va:
+        d2B[id2idx[x["item_id"]]] = days(x, [3, 4])
+    qd3 = [days(x, [0, 1, 2]) for x in va]
+    D = {"valA3": build("valA3", m2, q3, qd3, d2), "valB": build("valB", m2B, q3, qd3, d2B),
+         "valA": build("valA", m5, [review_meta(x) for x in va], [days(x) for x in va], d5)}
+    Y = {s: (D[s][0] == gold[:, None]).astype(np.float32) for s in D}
+
+    qmean = lambda X: np.nan_to_num(np.nanmean(X, 1))
+    acc = cross_val_score(LogisticRegression(max_iter=3000), np.r_[qmean(D["valA3"][1]), qmean(D["valB"][1])],
+                          np.r_[np.zeros(len(va)), np.ones(len(va))], cv=5).mean()
+    print(f"[CHECK] split-identification accuracy from query-level features: {acc:.3f} (0.5 = indistinguishable)")
+
+    n = len(va)
+    oof = {s: np.zeros(D[s][0].shape, np.float32) for s in D}
+    for tri, tei in GroupKFold(5).split(np.arange(n), groups=np.arange(n)):
+        m = fit(np.concatenate([D["valA3"][1][tri], D["valB"][1][tri]]),
+                np.concatenate([Y["valA3"][tri], Y["valB"][tri]]), args.rounds)
+        for s in D:
+            oof[s][tei] = predict(m, D[s][1][tei])
+    r = {s: recall10(D[s][0], oof[s], gold) for s in D}
+    print(f"[VAL] LambdaRank 5-fold CV: valA3={r['valA3']:.4f} valB={r['valB']:.4f} "
+          f"mean={(r['valA3'] + r['valB']) / 2:.4f} | test-like valA (shift check)={r['valA']:.4f}", flush=True)
+    for s in D:
+        print(f"[VAL] {s} + dual softmax: {recall10(D[s][0], dual_softmax(D[s][0], zscore(oof[s]), 1.0, 2.0), gold):.4f}")
+    if args.cv_only:
+        return
+
+    m = fit(np.concatenate([D["valA3"][1], D["valB"][1]]), np.concatenate([Y["valA3"], Y["valB"]]), args.rounds)
+    imp = sorted(zip(m.feature_importance("gain"), FEATURES), reverse=True)
+    print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
+    mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
+    dT = {id2idx[x["item_id"]]: days(x) for x in train}
+    idx, Xt = build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
+    pt = predict(m, Xt)
+    np.save(OUTPUT_DIR / "v6_ltr_test.npy", pt)
+    sc = dual_softmax(idx, zscore(pt), 1.0, 2.0)
+    top = np.take_along_axis(idx, np.argsort(-sc, 1)[:, :10], 1)
+    print("Saved", write_submission([x["query_id"] for x in test], [[ids[j] for j in r] for r in top],
+                                    name="v6ltr_dual"))
+
+
+if __name__ == "__main__":
+    main()
