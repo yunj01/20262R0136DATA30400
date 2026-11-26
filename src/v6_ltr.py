@@ -137,6 +137,8 @@ def main():
                 np.concatenate([Y["valA3"][tri], Y["valB"][tri]]), args.rounds)
         for s in D:
             oof[s][tei] = predict(m, D[s][1][tei])
+    for s in D:
+        np.save(OUTPUT_DIR / f"v6_ltr_oof_{s}.npy", oof[s])
     r = {s: recall10(D[s][0], oof[s], gold) for s in D}
     print(f"[VAL] LambdaRank 5-fold CV: valA3={r['valA3']:.4f} valB={r['valB']:.4f} "
           f"mean={(r['valA3'] + r['valB']) / 2:.4f} | test-like valA (shift check)={r['valA']:.4f}", flush=True)

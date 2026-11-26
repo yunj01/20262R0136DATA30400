@@ -22,3 +22,26 @@ def dual_softmax(idx, score, gamma=1.0, tau=1.0):
     col_logp = np.empty_like(s)
     col_logp[order] = s_sorted - lse
     return score + gamma * col_logp.reshape(n, k).astype(np.float32)
+
+
+def sinkhorn(idx, score, tau=1.0, n_iter=5):
+    """Log-domain Sinkhorn over the sparse (query, candidate) matrix: alternately normalise each item's
+    mass over the queries that retrieved it (<= 1, products are unique per instance) and each query's
+    mass over its candidates (= 1). Returns per-query log-probabilities [n, k]."""
+    n, k = idx.shape
+    items = idx.ravel()
+    order = np.argsort(items, kind="stable")
+    it_sorted = items[order]
+    starts = np.r_[0, np.flatnonzero(np.diff(it_sorted)) + 1]
+    grp = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(it_sorted)]))
+    logp = (score / tau).astype(np.float64)
+    logp = logp - np.logaddexp.reduce(logp, axis=1, keepdims=True)
+    for _ in range(n_iter):
+        s = logp.ravel()[order]
+        mx = np.maximum.reduceat(s, starts)
+        lse = mx + np.log(np.add.reduceat(np.exp(s - mx[grp]), starts))
+        col = np.empty_like(s)
+        col[order] = np.maximum(lse, 0.0)[grp]  # only shrink items whose total mass exceeds 1
+        logp = logp - col.reshape(n, k)
+        logp = logp - np.logaddexp.reduce(logp, axis=1, keepdims=True)
+    return logp.astype(np.float32)
