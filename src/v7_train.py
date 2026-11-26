@@ -22,6 +22,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, choices=["meta", "rev"])
     parser.add_argument("--pseudo", default=str(OUTPUT_DIR / "pseudo_v6.json"))
+    parser.add_argument("--batch-lists", type=int, default=4)
+    parser.add_argument("--grad-accum", type=int, default=1)
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -42,7 +44,8 @@ def main():
         ds = concatenate_datasets([build_rev_dataset(tr, cand, catalog, known),
                                    build_rev_dataset(extra, extra_cand, catalog, known, seed=1)]).shuffle(seed=42)
         out = ROOT / "models" / "reranker_rev2_L12_st2"
-    train_reranker(ds, out, loss_name="listwise", epochs=1, base=L12, batch_lists=4)
+    train_reranker(ds, out, loss_name="listwise", epochs=1, base=L12, batch_lists=args.batch_lists,
+                   grad_accum=args.grad_accum)
     print(f"Saved {out}")
 
 
