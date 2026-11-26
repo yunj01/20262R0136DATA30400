@@ -21,8 +21,8 @@ DEPTH = 50
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--reranker", default="reranker_rev_L12")
-    parser.add_argument("--name", default="v3rev")
+    parser.add_argument("--reranker", default="reranker_rev2_L12")
+    parser.add_argument("--name", default="v3rev2")
     args = parser.parse_args()
 
     set_seed()
