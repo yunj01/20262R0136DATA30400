@@ -1,0 +1,50 @@
+"""Self-training round 2: re-train the two cross-encoders on training instances + v6 pseudo-labels.
+
+Training lists for pseudo-labelled test queries use the v6 re-ranking pool as hard negatives.
+  --model meta : metadata re-ranker (listwise, MiniLM-L12)   -> models/reranker_listwise_L12_st2
+  --model rev  : review-aware re-ranker (rev2 recipe)         -> models/reranker_rev2_L12_st2
+"""
+import argparse
+import json
+
+import numpy as np
+from datasets import concatenate_datasets
+
+from common import OUTPUT_DIR, ROOT, load_data, set_seed, split_train_val
+from rerank import build_listwise_dataset, train_reranker
+from rerank_rev import build_dataset as build_rev_dataset
+from text import review_texts
+
+L12 = "cross-encoder/ms-marco-MiniLM-L-12-v2"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True, choices=["meta", "rev"])
+    parser.add_argument("--pseudo", default=str(OUTPUT_DIR / "pseudo_v6.json"))
+    args = parser.parse_args()
+    set_seed()
+    catalog, train, test = load_data()
+    tr, _ = split_train_val(train)
+    id2idx = {c["item_id"]: i for i, c in enumerate(catalog)}
+    pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(args.pseudo, encoding="utf-8"))}
+    extra = [dict(x, item_id=pseudo[x["query_id"]]) for x in test if x["query_id"] in pseudo]
+    extra_cand = np.load(OUTPUT_DIR / "pseudo_v6_cand.npy")
+    cand = np.load(OUTPUT_DIR / "cand_train.npy")
+    print(f"{len(tr)} training + {len(extra)} pseudo-labelled instances", flush=True)
+
+    if args.model == "meta":
+        ds = concatenate_datasets([build_listwise_dataset(tr, cand, catalog),
+                                   build_listwise_dataset(extra, extra_cand, catalog, seed=1)]).shuffle(seed=42)
+        out = ROOT / "models" / "reranker_listwise_L12_st2"
+    else:
+        known = {id2idx[x["item_id"]]: review_texts(x) for x in tr}
+        ds = concatenate_datasets([build_rev_dataset(tr, cand, catalog, known),
+                                   build_rev_dataset(extra, extra_cand, catalog, known, seed=1)]).shuffle(seed=42)
+        out = ROOT / "models" / "reranker_rev2_L12_st2"
+    train_reranker(ds, out, loss_name="listwise", epochs=1, base=L12, batch_lists=4)
+    print(f"Saved {out}")
+
+
+if __name__ == "__main__":
+    main()

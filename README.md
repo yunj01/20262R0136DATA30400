@@ -64,6 +64,20 @@ valA = held-out products without known reviews, valB = held-out products whose o
 | + L12 re-ranker (metadata only) | 0.6360 | 0.6085 | 0.7377 |
 | + dual softmax | | | 0.7478 |
 | dedicated review-review encoder for dense_rev | 0.5810 | 0.5790 (no gain) | |
-| Review-aware L12 re-ranker (item side = metadata + known reviews), fused | 0.7210 | 0.8025 | |
+| Review-aware L12 re-ranker (item side = metadata + known reviews), fused | 0.7210 | 0.8025 | 0.6510 (shortcut leak) |
+| Review-aware re-ranker v2 (leak fixed: always 3-review queries, 2 known reviews) + dual | | | 0.7191 |
+| v3 stage-1 + L12 CE + review-aware CE v2 + dual (`v3ens`) | 0.6345 | 0.6240 | 0.7589 |
+| v4: GCN/PinSage-style product embeddings + hubness correction (`v4.py`) | 0.6425 | 0.6715 | 0.7484 |
+| v5: v4 + review timestamp / rating agreement with known reviews (`v5.py --base v4`) | 0.6130 | 0.7705 | 0.7967 |
+| v5 on v3 base (`v5.py --base v3`) | 0.6055 | 0.7195 | 0.7821 |
+| v6: time-aware candidate pool + LambdaRank fusion (`v6.py`, `v6_ltr.py`) | 0.6735* | 0.7490* | 0.8000 |
+
+\* v6 numbers are 5-fold cross-validated. The LambdaRank model is trained on valA3 (3-review queries, product
+unknown) + valB (same queries, product known); with 5-review valA queries instead, the model could tell the
+two splits apart (77% accuracy) and the CV score was inflated (0.757 mean). With matched queries the
+split-identification accuracy is 0.55. valA column = the original 5-review valA scored out-of-fold.
+
+Negative results: sparse Sinkhorn instead of dual softmax (no change), encoder ensemble, re-ranking depth 100,
+category label propagation features, review-review encoder.
 
 Run: `python src/run_bm25.py [--exclude-train]`

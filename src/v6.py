@@ -8,6 +8,7 @@ Stage-1 score = v4 stage-1 + wt * z(time); the top-DEPTH are scored by the metad
 review-aware (rev2) cross-encoders. Cross-encoder scores already computed in v4 are reused.
 The learned fusion (LambdaRank) is in v6_ltr.py.
 """
+import argparse
 import itertools
 
 import numpy as np
@@ -25,6 +26,7 @@ from v4 import CHUNK, DEPTH, HUB, N_CAND, Stage1, recall10, review_bonus, stage1
 from v5 import DAY, bonus_z, meta_features, review_meta
 
 N_POOL, WT_CAND = 130, 1.0
+PREFIX = "v6"
 
 
 def time_z(qday, kday):
@@ -80,6 +82,14 @@ class PairCache:
 
 
 def main():
+    global PREFIX
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prefix", default="v6")
+    parser.add_argument("--encoder", default="biencoder_val_st")
+    parser.add_argument("--meta-ce", default="reranker_listwise_L12")
+    parser.add_argument("--rev-ce", default="reranker_rev2_L12")
+    args = parser.parse_args()
+    PREFIX = args.prefix
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)
@@ -111,10 +121,10 @@ def main():
     st = None
     pool = {}
     for s, (known, meta, _, insts, sub) in splits.items():
-        pc, pf = OUTPUT_DIR / f"v6_{s}_cand.npy", OUTPUT_DIR / f"v6_{s}_feat.npy"
+        pc, pf = OUTPUT_DIR / f"{PREFIX}_{s}_cand.npy", OUTPUT_DIR / f"{PREFIX}_{s}_feat.npy"
         if not pc.exists():
             if st is None:
-                st = Stage1(catalog, str(ROOT / "models" / "biencoder_val_st"),
+                st = Stage1(catalog, str(ROOT / "models" / args.encoder),
                             [tr[i] for i in rng.choice(len(tr), 3000, replace=False)])
             st.set_known(known)
             kday = np.full(n, np.nan)
@@ -133,7 +143,7 @@ def main():
     for s, (known, meta, _, insts, sub) in splits.items():
         t, r = meta_features(pool[s][0], [review_meta(x, sub) for x in insts], meta)
         tfeat[s] = (t, r, np.isin(pool[s][0], list(known)))
-        np.save(OUTPUT_DIR / f"v6_{s}_time.npy", np.stack([t, r], -1))
+        np.save(OUTPUT_DIR / f"{PREFIX}_{s}_time.npy", np.stack([t, r], -1))
 
     def s1(s, wb, bb, wt):
         f = pool[s][1]
@@ -152,22 +162,22 @@ def main():
     wb, bb, wt = best[0]
     print(f"[VAL] stage-1 wb={wb} bonus={bb} wt={wt}: A@10/A@{DEPTH}/B@10/B@{DEPTH} = "
           f"{[round(x, 4) for x in best[2]]}", flush=True)
-    np.save(OUTPUT_DIR / "v6_stage1_weights.npy", np.array([wb, bb, wt]))
+    np.save(OUTPUT_DIR / f"{PREFIX}_stage1_weights.npy", np.array([wb, bb, wt]))
 
-    m_meta = load_reranker(ROOT / "models" / "reranker_listwise_L12")
-    m_rev = load_reranker(ROOT / "models" / "reranker_rev2_L12")
+    m_meta = load_reranker(ROOT / "models" / args.meta_ce)
+    m_rev = load_reranker(ROOT / "models" / args.rev_ce)
     item_texts = [item_text(c) for c in catalog]
     for s, (known, meta, rev, insts, sub) in splits.items():
         sc = s1(s, wb, bb, wt)
         o = np.argsort(-sc, 1)[:, :DEPTH]
         idx = np.take_along_axis(pool[s][0], o, 1)
-        np.save(OUTPUT_DIR / f"v6_{s}_top.npy", o)
+        np.save(OUTPUT_DIR / f"{PREFIX}_{s}_top.npy", o)
         q_insts = insts if sub is None else [dict(x, reviews=[x["reviews"][i] for i in sub]) for x in insts]
 
         # v4 caches: top-DEPTH of v4 stage-1 (wb=0.5, bonus=0.25) over the v4 candidates
-        c1 = PairCache(OUTPUT_DIR / f"v6_pairs_meta_{s}.npy")
-        c2 = PairCache(OUTPUT_DIR / f"v6_pairs_rev_{s}.npy")
-        if (OUTPUT_DIR / f"v4_{s}_cand.npy").exists():
+        c1 = PairCache(OUTPUT_DIR / f"{PREFIX}_pairs_meta_{s}.npy")
+        c2 = PairCache(OUTPUT_DIR / f"{PREFIX}_pairs_rev_{s}.npy")
+        if PREFIX == "v6" and (OUTPUT_DIR / f"v4_{s}_cand.npy").exists():  # v4 scores come from the same CEs
             v4c, v4f = np.load(OUTPUT_DIR / f"v4_{s}_cand.npy"), np.load(OUTPUT_DIR / f"v4_{s}_feat.npy")
             v4o = np.argsort(-stage1_score(v4f, np.isin(v4c, list(known)), 0.5, 0.25), 1)[:, :DEPTH]
             v4idx = np.take_along_axis(v4c, v4o, 1)
@@ -177,7 +187,7 @@ def main():
         ce1 = c1.fill(idx, lambda i, j: (qt[i], item_texts[j]), m_meta)
         qs = [query_side(review_texts(x)) for x in q_insts]
         ce2 = c2.fill(idx, lambda i, j: (qs[i], item_side(catalog[j], cap_reviews(rev.get(j)))), m_rev)
-        np.save(OUTPUT_DIR / f"v6_ce_{s}.npy", np.stack([ce1, ce2], -1))
+        np.save(OUTPUT_DIR / f"{PREFIX}_ce_{s}.npy", np.stack([ce1, ce2], -1))
         if s != "test":
             print(f"[VAL] {s}: CE-meta {recall10(idx, ce1, gold):.4f} | CE-rev {recall10(idx, ce2, gold):.4f}",
                   flush=True)
