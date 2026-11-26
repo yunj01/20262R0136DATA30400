@@ -48,5 +48,22 @@ Validation: 2,000 instances held out from `train_gold.json` (seed 42), Recall@10
 | Re-ranker ELECTRA-base | 0.6910 | | |
 | L12 + ELECTRA re-ranker ensemble | 0.6980 | | |
 | L12 fused + dual-softmax competition across instances (tau=2, gamma=1) | 0.7050 | | |
+| L12 + ELECTRA ensemble + dual softmax (`final.py`) | 0.7035 | | 0.7195 |
+| Re-ranker loss ablation (L12): point-wise BCE / pair-wise RankNet / list-wise ListNet | 0.6880 / 0.6850 / 0.6905 | | |
+
+### Review expansion (products seen in train_gold are also represented by their known reviews)
+
+valA = held-out products without known reviews, valB = held-out products whose other reviews are known (3/2 split).
+
+| Method | valA | valB | Kaggle R@10 |
+|---|---|---|---|
+| BM25 on metadata + appended training reviews | | | 0.5538 |
+| v3 stage-1 (metadata features only) | 0.6455 | 0.5440 | 0.6509 |
+| v3 stage-1 + thresholded review bonus (weak) | 0.6375 | 0.5580 | 0.6726 |
+| v3 stage-1 + review bonus (mid) | 0.5830 | 0.5820 | 0.7027 |
+| + L12 re-ranker (metadata only) | 0.6360 | 0.6085 | 0.7377 |
+| + dual softmax | | | 0.7478 |
+| dedicated review-review encoder for dense_rev | 0.5810 | 0.5790 (no gain) | |
+| Review-aware L12 re-ranker (item side = metadata + known reviews), fused | 0.7210 | 0.8025 | |
 
 Run: `python src/run_bm25.py [--exclude-train]`
