@@ -86,12 +86,17 @@ def build(s, known_meta, qmeta, q_days, known_days):
         for c in range(lx.shape[-1] - 1):
             cols += [zscore(lx[:, :, c]), rank_in_row(lx[:, :, c])]
         cols += [lx[:, :, -1]]
+    if REVCE:  # per-review cross-encoder max / mean (v8_revce.py)
+        rc = np.load(OUTPUT_DIR / f"{PREFIX}_revce_{s}.npy")
+        for c in range(rc.shape[-1]):
+            cols += [zscore(rc[:, :, c]), rank_in_row(rc[:, :, c])]
     return idx, np.stack(cols, -1).astype(np.float32)
 
 
 PREFIX = "v6"
 EXTRA_CE = False
 LEX = False
+REVCE = False
 LEX_NAMES = ["dense_max", "dense_mean", "bm25_max", "bm25_mean", "title_cov"]
 EXTRA_NAMES = ["ce_meta_v6", "ce_rev_v6", "ce_electra"]
 
@@ -119,9 +124,10 @@ def main():
     parser.add_argument("--prefix", default="v6")
     parser.add_argument("--extra-ce", action="store_true")
     parser.add_argument("--lex", action="store_true")
+    parser.add_argument("--revce", action="store_true")
     parser.add_argument("--name", default=None)
     args = parser.parse_args()
-    global PREFIX, EXTRA_CE, LEX
+    global PREFIX, EXTRA_CE, LEX, REVCE
     PREFIX = args.prefix
     if args.extra_ce:
         EXTRA_CE = True
@@ -129,7 +135,10 @@ def main():
     if args.lex:
         LEX = True
         FEATURES.extend([f"{k}_{n}" for n in LEX_NAMES for k in ("z", "rank")] + ["store_frac"])
-    tag = ("x" if EXTRA_CE else "") + ("l" if LEX else "")
+    if args.revce:
+        REVCE = True
+        FEATURES.extend(f"{k}_revce_{n}" for n in ("max", "mean") for k in ("z", "rank"))
+    tag = ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "")
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)

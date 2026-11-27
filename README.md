@@ -73,7 +73,7 @@ valA = held-out products without known reviews, valB = held-out products whose o
 | v6: time-aware candidate pool + LambdaRank fusion (`v6.py`, `v6_ltr.py`) | 0.6735* | 0.7490* | 0.8000 |
 | v7: self-training round 2 (5,022 test pseudo-labels; bi-encoder + both CEs re-trained), v6 pipeline | 0.6810* | 0.7465* | 0.8027 |
 | v8: v7 + scores of 3 more re-rankers (v6 L12, v6 review-aware, ELECTRA) as LambdaRank features (`v8_extra_ce.py`, `v6_ltr.py --extra-ce`) | 0.6925* | 0.7470* | |
-| + per-review matching features: dense / BM25 max & mean, title coverage, store mention (`v8_lex.py`, `--lex`) | 0.6970* | 0.7510* | |
+| + per-review matching features: dense / BM25 max & mean, title coverage, store mention (`v8_lex.py`, `--lex`) | 0.6970* | 0.7510* | 0.8095 |
 
 \* v6 numbers are 5-fold cross-validated. The LambdaRank model is trained on valA3 (3-review queries, product
 unknown) + valB (same queries, product known); with 5-review valA queries instead, the model could tell the
