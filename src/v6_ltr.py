@@ -97,6 +97,7 @@ PREFIX = "v6"
 EXTRA_CE = False
 LEX = False
 REVCE = False
+N_BAG = 1
 LEX_NAMES = ["dense_max", "dense_mean", "bm25_max", "bm25_mean", "title_cov"]
 EXTRA_NAMES = ["ce_meta_v6", "ce_rev_v6", "ce_electra"]
 
@@ -106,20 +107,26 @@ PARAMS = dict(objective="lambdarank", metric="ndcg", ndcg_eval_at=[10], learning
 
 
 def fit(X, y, n_rounds):
+    """Bag of LambdaRank models (one per seed); predict() averages their scores."""
     n, k, d = X.shape
     keep = y.any(1)  # queries without the gold in the pool carry no ranking signal
     ds = lgb.Dataset(X[keep].reshape(-1, d), y[keep].reshape(-1), group=[k] * int(keep.sum()),
-                     feature_name=FEATURES)
-    return lgb.train(PARAMS, ds, num_boost_round=n_rounds)
+                     feature_name=FEATURES, free_raw_data=False)
+    return [lgb.train(dict(PARAMS, seed=SEED + b), ds, num_boost_round=n_rounds) for b in range(N_BAG)]
 
 
-def predict(m, X):
-    return m.predict(X.reshape(-1, X.shape[-1])).reshape(X.shape[:2])
+def predict(ms, X):
+    if not isinstance(ms, list):
+        ms = [ms]
+    return np.mean([m.predict(X.reshape(-1, X.shape[-1])) for m in ms], 0).reshape(X.shape[:2])
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=300)
+    parser.add_argument("--leaves", type=int, default=31)
+    parser.add_argument("--feature-fraction", type=float, default=0.8)
+    parser.add_argument("--bag", type=int, default=1, help="number of seeds averaged")
     parser.add_argument("--cv-only", action="store_true")
     parser.add_argument("--prefix", default="v6")
     parser.add_argument("--extra-ce", action="store_true")
@@ -127,8 +134,10 @@ def main():
     parser.add_argument("--revce", action="store_true")
     parser.add_argument("--name", default=None)
     args = parser.parse_args()
-    global PREFIX, EXTRA_CE, LEX, REVCE
+    global PREFIX, EXTRA_CE, LEX, REVCE, N_BAG
     PREFIX = args.prefix
+    PARAMS.update(num_leaves=args.leaves, feature_fraction=args.feature_fraction)
+    N_BAG = args.bag
     if args.extra_ce:
         EXTRA_CE = True
         FEATURES.extend(f"{k}_{n}" for n in EXTRA_NAMES for k in ("z", "rank"))
@@ -185,7 +194,7 @@ def main():
         return
 
     m = fit(np.concatenate([D["valA3"][1], D["valB"][1]]), np.concatenate([Y["valA3"], Y["valB"]]), args.rounds)
-    imp = sorted(zip(m.feature_importance("gain"), FEATURES), reverse=True)
+    imp = sorted(zip(m[0].feature_importance("gain"), FEATURES), reverse=True)
     print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
     mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
     dT = {id2idx[x["item_id"]]: days(x) for x in train}
