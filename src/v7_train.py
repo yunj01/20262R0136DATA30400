@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--pseudo", default=str(OUTPUT_DIR / "pseudo_v6.json"))
     parser.add_argument("--batch-lists", type=int, default=4)
     parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--tag", default="_st2")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -31,19 +32,19 @@ def main():
     id2idx = {c["item_id"]: i for i, c in enumerate(catalog)}
     pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(args.pseudo, encoding="utf-8"))}
     extra = [dict(x, item_id=pseudo[x["query_id"]]) for x in test if x["query_id"] in pseudo]
-    extra_cand = np.load(OUTPUT_DIR / "pseudo_v6_cand.npy")
+    extra_cand = np.load(str(args.pseudo).replace(".json", "_cand.npy"))
     cand = np.load(OUTPUT_DIR / "cand_train.npy")
     print(f"{len(tr)} training + {len(extra)} pseudo-labelled instances", flush=True)
 
     if args.model == "meta":
         ds = concatenate_datasets([build_listwise_dataset(tr, cand, catalog),
                                    build_listwise_dataset(extra, extra_cand, catalog, seed=1)]).shuffle(seed=42)
-        out = ROOT / "models" / "reranker_listwise_L12_st2"
+        out = ROOT / "models" / f"reranker_listwise_L12{args.tag}"
     else:
         known = {id2idx[x["item_id"]]: review_texts(x) for x in tr}
         ds = concatenate_datasets([build_rev_dataset(tr, cand, catalog, known),
                                    build_rev_dataset(extra, extra_cand, catalog, known, seed=1)]).shuffle(seed=42)
-        out = ROOT / "models" / "reranker_rev2_L12_st2"
+        out = ROOT / "models" / f"reranker_rev2_L12{args.tag}"
     train_reranker(ds, out, loss_name="listwise", epochs=1, base=L12, batch_lists=args.batch_lists,
                    grad_accum=args.grad_accum)
     print(f"Saved {out}")

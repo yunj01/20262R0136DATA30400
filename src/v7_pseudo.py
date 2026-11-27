@@ -1,4 +1,4 @@
-"""Self-training round 2: confident v6 (LambdaRank) test predictions -> pseudo-labels.
+"""Self-training: confident LambdaRank test predictions -> pseudo-labels (round 2: v6, round 3: v8).
 
 Confidence = top-1 softmax probability of the LambdaRank scores over the re-ranking pool. The threshold is
 chosen on the out-of-fold validation scores (valA + valB) so that top-1 precision >= --precision.
@@ -18,13 +18,16 @@ def conf_top1(score):
     return (e / e.sum(1, keepdims=True)).max(1), score.argmax(1)
 
 
-def pool(s):
-    return np.take_along_axis(np.load(OUTPUT_DIR / f"v6_{s}_cand.npy"), np.load(OUTPUT_DIR / f"v6_{s}_top.npy"), 1)
+def pool(s, src):
+    return np.take_along_axis(np.load(OUTPUT_DIR / f"{src}_{s}_cand.npy"), np.load(OUTPUT_DIR / f"{src}_{s}_top.npy"), 1)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--precision", type=float, default=0.9)
+    parser.add_argument("--src", default="v6", help="prefix of the re-ranking pool")
+    parser.add_argument("--ltr", default="v6", help="prefix of the LambdaRank scores")
+    parser.add_argument("--out", default="pseudo_v6")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -35,8 +38,8 @@ def main():
 
     conf, ok = [], []
     for s in ("valA", "valB"):
-        idx = pool(s)
-        c, t = conf_top1(np.load(OUTPUT_DIR / f"v6_ltr_oof_{s}.npy"))
+        idx = pool(s, args.src)
+        c, t = conf_top1(np.load(OUTPUT_DIR / f"{args.ltr}_ltr_oof_{s}.npy"))
         conf.append(c)
         ok.append(idx[np.arange(len(idx)), t] == gold)
     conf, ok = np.concatenate(conf), np.concatenate(ok)
@@ -46,8 +49,8 @@ def main():
     sel = conf >= thr
     print(f"[VAL] threshold={thr:.3f}: coverage={sel.mean():.3f} top-1 precision={ok[sel].mean():.3f}")
 
-    idx = pool("test")
-    c, t = conf_top1(np.load(OUTPUT_DIR / "v6_ltr_test.npy"))
+    idx = pool("test", args.src)
+    c, t = conf_top1(np.load(OUTPUT_DIR / f"{args.ltr}_ltr_test.npy"))
     va_items = set(gold.tolist())
     pseudo, negs = [], []
     for i, x in enumerate(test):
@@ -55,8 +58,8 @@ def main():
         if c[i] >= thr and g not in va_items:
             pseudo.append({"query_id": x["query_id"], "item_id": ids[g]})
             negs.append([j for j in idx[i].tolist() if j != g][:30])
-    json.dump(pseudo, open(OUTPUT_DIR / "pseudo_v6.json", "w", encoding="utf-8"))
-    np.save(OUTPUT_DIR / "pseudo_v6_cand.npy", np.array(negs))
+    json.dump(pseudo, open(OUTPUT_DIR / f"{args.out}.json", "w", encoding="utf-8"))
+    np.save(OUTPUT_DIR / f"{args.out}_cand.npy", np.array(negs))
     seen = {x["item_id"] for x in train}
     print(f"Selected {len(pseudo)} / {len(test)} test instances "
           f"({np.mean([p['item_id'] in seen for p in pseudo]):.2f} point at training products)")
