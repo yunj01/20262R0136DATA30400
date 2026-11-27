@@ -77,10 +77,16 @@ def build(s, known_meta, qmeta, q_days, known_days):
             np.broadcast_to(has.sum(1, keepdims=True), idx.shape)]
     mg, n30, n7 = pair_time_features(idx, q_days, known_days)
     cols += [bonus_z(mg), rank_in_row(mg), n30, n7]
+    if EXTRA_CE:  # extra cross-encoders (v8_extra_ce.py): z-score and rank of each
+        ex = np.load(OUTPUT_DIR / f"{PREFIX}_ce_extra_{s}.npy")
+        for c in range(ex.shape[-1]):
+            cols += [zscore(ex[:, :, c]), rank_in_row(ex[:, :, c])]
     return idx, np.stack(cols, -1).astype(np.float32)
 
 
 PREFIX = "v6"
+EXTRA_CE = False
+EXTRA_NAMES = ["ce_meta_v6", "ce_rev_v6", "ce_electra"]
 
 PARAMS = dict(objective="lambdarank", metric="ndcg", ndcg_eval_at=[10], learning_rate=0.05, num_leaves=31,
               min_data_in_leaf=50, feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1,
@@ -104,9 +110,14 @@ def main():
     parser.add_argument("--rounds", type=int, default=300)
     parser.add_argument("--cv-only", action="store_true")
     parser.add_argument("--prefix", default="v6")
+    parser.add_argument("--extra-ce", action="store_true")
+    parser.add_argument("--name", default=None)
     args = parser.parse_args()
-    global PREFIX
+    global PREFIX, EXTRA_CE
     PREFIX = args.prefix
+    if args.extra_ce:
+        EXTRA_CE = True
+        FEATURES.extend(f"{k}_{n}" for n in EXTRA_NAMES for k in ("z", "rank"))
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)
@@ -143,7 +154,7 @@ def main():
         for s in D:
             oof[s][tei] = predict(m, D[s][1][tei])
     for s in D:
-        np.save(OUTPUT_DIR / f"{PREFIX}_ltr_oof_{s}.npy", oof[s])
+        np.save(OUTPUT_DIR / f"{PREFIX}{'x' if EXTRA_CE else ''}_ltr_oof_{s}.npy", oof[s])
     r = {s: recall10(D[s][0], oof[s], gold) for s in D}
     print(f"[VAL] LambdaRank 5-fold CV: valA3={r['valA3']:.4f} valB={r['valB']:.4f} "
           f"mean={(r['valA3'] + r['valB']) / 2:.4f} | test-like valA (shift check)={r['valA']:.4f}", flush=True)
@@ -159,11 +170,11 @@ def main():
     dT = {id2idx[x["item_id"]]: days(x) for x in train}
     idx, Xt = build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
     pt = predict(m, Xt)
-    np.save(OUTPUT_DIR / f"{PREFIX}_ltr_test.npy", pt)
+    np.save(OUTPUT_DIR / f"{PREFIX}{'x' if EXTRA_CE else ''}_ltr_test.npy", pt)
     sc = dual_softmax(idx, zscore(pt), 1.0, 2.0)
     top = np.take_along_axis(idx, np.argsort(-sc, 1)[:, :10], 1)
     print("Saved", write_submission([x["query_id"] for x in test], [[ids[j] for j in r] for r in top],
-                                    name=f"{PREFIX}ltr_dual"))
+                                    name=args.name or f"{PREFIX}ltr_dual"))
 
 
 if __name__ == "__main__":
