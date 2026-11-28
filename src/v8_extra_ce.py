@@ -23,6 +23,7 @@ EXTRA = [("meta", "reranker_listwise_L12", "v6_pairs_meta"),
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prefix", default="v7")
+    parser.add_argument("--splits", default="valA,valB,valA3,test")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -36,6 +37,7 @@ def main():
     revT = {id2idx[x["item_id"]]: review_texts(x) for x in train}
     splits = {"valA": (revA, va, None), "valB": (revB, va, [0, 1, 2]), "valA3": (revA, va, [0, 1, 2]),
               "test": (revT, test, None)}
+    splits = {s: splits[s] for s in args.splits.split(",")}
 
     out = {s: [] for s in splits}
     for kind, model_name, cache in EXTRA:

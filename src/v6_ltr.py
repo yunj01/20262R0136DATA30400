@@ -133,6 +133,7 @@ def main():
     parser.add_argument("--lex", action="store_true")
     parser.add_argument("--revce", action="store_true")
     parser.add_argument("--name", default=None)
+    parser.add_argument("--test-prefix", default=None, help="test features from the final (full-data) models")
     args = parser.parse_args()
     global PREFIX, EXTRA_CE, LEX, REVCE, N_BAG
     PREFIX = args.prefix
@@ -198,6 +199,8 @@ def main():
     print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
     mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
     dT = {id2idx[x["item_id"]]: days(x) for x in train}
+    if args.test_prefix:
+        PREFIX = args.test_prefix
     idx, Xt = build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
     pt = predict(m, Xt)
     np.save(OUTPUT_DIR / f"{PREFIX}{tag}_ltr_test.npy", pt)

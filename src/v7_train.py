@@ -25,15 +25,20 @@ def main():
     parser.add_argument("--batch-lists", type=int, default=4)
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--tag", default="_st2")
+    parser.add_argument("--full", action="store_true",
+                        help="final model: also train on the 2,000 validation instances (negatives from the v8 pool)")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
-    tr, _ = split_train_val(train)
+    tr, va = split_train_val(train)
     id2idx = {c["item_id"]: i for i, c in enumerate(catalog)}
     pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(args.pseudo, encoding="utf-8"))}
     extra = [dict(x, item_id=pseudo[x["query_id"]]) for x in test if x["query_id"] in pseudo]
     extra_cand = np.load(str(args.pseudo).replace(".json", "_cand.npy"))
     cand = np.load(OUTPUT_DIR / "cand_train.npy")
+    if args.full:
+        va_pool = np.take_along_axis(np.load(OUTPUT_DIR / "v8_valA_cand.npy"), np.load(OUTPUT_DIR / "v8_valA_top.npy"), 1)
+        tr, cand = tr + va, np.concatenate([cand[:, :30], va_pool[:, :30]])
     print(f"{len(tr)} training + {len(extra)} pseudo-labelled instances", flush=True)
 
     if args.model == "meta":

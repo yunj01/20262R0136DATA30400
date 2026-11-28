@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prefix", default="v7")
     parser.add_argument("--encoder", default="biencoder_val_st2")
+    parser.add_argument("--splits", default="valA,valB,valA3,test")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -40,6 +41,7 @@ def main():
     item_emb = torch.from_numpy(encode(enc, texts, max_seq_length=256)).to(DEVICE)
 
     splits = {"valA": (va, None), "valB": (va, [0, 1, 2]), "valA3": (va, [0, 1, 2]), "test": (test, None)}
+    splits = {s: splits[s] for s in args.splits.split(",")}
     done = {}
     for s, (insts, sub) in splits.items():
         idx = np.take_along_axis(np.load(OUTPUT_DIR / f"{args.prefix}_{s}_cand.npy"),

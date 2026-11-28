@@ -88,6 +88,8 @@ def main():
     parser.add_argument("--encoder", default="biencoder_val_st")
     parser.add_argument("--meta-ce", default="reranker_listwise_L12")
     parser.add_argument("--rev-ce", default="reranker_rev2_L12")
+    parser.add_argument("--test-only", default=None, metavar="PREFIX",
+                        help="final models: compute the test split only, stage-1 weights taken from PREFIX")
     args = parser.parse_args()
     PREFIX = args.prefix
     set_seed()
@@ -116,6 +118,8 @@ def main():
               # valA with the same 3-review queries as valB: the two splits then differ only in whether the
               # held-out product has known reviews, so a learned ranker cannot tell them apart (see v6_ltr.py)
               "valA3": (kA, mA, rA, va, [0, 1, 2])}
+    if args.test_only:
+        splits = {"test": splits["test"]}
 
     rng = np.random.default_rng(SEED)
     st = None
@@ -154,11 +158,13 @@ def main():
         return (np.take_along_axis(pool[s][0], o, 1) == gold[:, None]).any(1).mean()
 
     best = (None, -1)
-    for wb, bb, wt in itertools.product([0.25, 0.5], [0, 0.25, 0.5], [0.5, 0.75, 1.0, 1.5]):
+    for wb, bb, wt in [] if args.test_only else itertools.product([0.25, 0.5], [0, 0.25, 0.5], [0.5, 0.75, 1.0, 1.5]):
         r = [top_at(s, s1(s, wb, bb, wt), k) for s in ("valA", "valB") for k in (10, DEPTH)]
         sc = np.mean(r[1::2])  # select for recall@DEPTH: the re-rankers only see the top-DEPTH
         if sc > best[1]:
             best = ((wb, bb, wt), sc, r)
+    if args.test_only:
+        best = (tuple(np.load(OUTPUT_DIR / f"{args.test_only}_stage1_weights.npy").tolist()), 0, [])
     wb, bb, wt = best[0]
     print(f"[VAL] stage-1 wb={wb} bonus={bb} wt={wt}: A@10/A@{DEPTH}/B@10/B@{DEPTH} = "
           f"{[round(x, 4) for x in best[2]]}", flush=True)
