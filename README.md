@@ -77,6 +77,10 @@ valA = held-out products without known reviews, valB = held-out products whose o
 | + smaller LambdaRank trees (15 leaves, feature fraction 0.5, 250 rounds), 5-seed bagging | 0.7085* | 0.7720* | 0.8244 |
 | v9: self-training round 3 (6,110 pseudo-labels from v8), same pipeline | 0.7000* | 0.7850* | 0.8216 |
 | v8 + v9 LambdaRank score average over the union of pools (`ens_rounds.py 0.5`) | 0.7065* | 0.7845* | 0.8262 |
+| v10: round-3 models re-trained on all 20,000 training instances (+ pseudo-labels), test only (`--full`, `--test-only`, `--test-prefix`) | | | 0.8225 |
+| v8 + v10 LambdaRank score average (`ens_rounds.py 0.5 v10`) | | | 0.8257 |
+
+More LambdaRank variants (7/15/31 leaves, XE-NDCG, binary objective; `ltr_multi.py`) averaged over both rounds: 0.6935 CV mean, no gain over the two-member average (0.6943).
 
 \* v6 numbers are 5-fold cross-validated. The LambdaRank model is trained on valA3 (3-review queries, product
 unknown) + valB (same queries, product known); with 5-review valA queries instead, the model could tell the
