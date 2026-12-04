@@ -37,8 +37,8 @@ def main():
     parser.add_argument("--base", default="microsoft/deberta-v3-large")
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--lr", type=float, default=1e-5)
-    parser.add_argument("--batch-lists", type=int, default=2)
-    parser.add_argument("--grad-accum", type=int, default=8)
+    parser.add_argument("--batch-lists", type=int, default=1)   # 2 lists x 8 docs x 512 tokens > 24 GB
+    parser.add_argument("--grad-accum", type=int, default=16)
     parser.add_argument("--max-length", type=int, default=512)
     parser.add_argument("--pools", default="v7,v8")
     parser.add_argument("--score-batch", type=int, default=64)

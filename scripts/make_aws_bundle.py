@@ -17,11 +17,18 @@ def notebook():
                      "Cell 4 is long; while it runs the notebook is busy, so the 60-minute idle stop does not trigger."),
         ("code", "# 1. packages (re-run after every start)\n"
                  "%pip install -q sentence-transformers==5.1.0 transformers==4.57.6 datasets==4.7.0 accelerate "
-                 "sentencepiece protobuf\n"
+                 "sentencepiece==0.2.0 protobuf\n"
                  "!nvidia-smi --query-gpu=name,memory.total --format=csv"),
         ("code", "# 2. unpack the bundle once (upload bda_bundle.zip to the top-level folder first)\n"
                  "import os, zipfile\n"
                  "os.chdir('/home/ec2-user/SageMaker')\n"
+                 "import glob, hashlib\n"
+                 "parts = sorted(glob.glob('bda_bundle.zip.part*'))  # uploads are size-limited: merge the parts\n"
+                 "if parts and not os.path.exists('bda_bundle.zip'):\n"
+                 "    with open('bda_bundle.zip', 'wb') as out:\n"
+                 "        for p in parts:\n"
+                 "            out.write(open(p, 'rb').read())\n"
+                 "print('md5', hashlib.md5(open('bda_bundle.zip', 'rb').read()).hexdigest())\n"
                  "if not os.path.exists('bda/src'):\n"
                  "    zipfile.ZipFile('bda_bundle.zip').extractall('.')\n"
                  "os.makedirs('bda/models', exist_ok=True)\n"
@@ -32,9 +39,9 @@ def notebook():
                  "--epochs 1 --max-train 64 --max-rows 20 2>&1 | grep -v Warning | tail -5\n"
                  "!rm -rf bda/models/bigce_meta bda/outputs/big_meta_*"),
         ("code", "# 4. main run: metadata re-ranker, then review-aware re-ranker (long; re-run this cell to resume)\n"
-                 "!cd bda/src && python aws_bigce.py --model meta 2>&1 | grep --line-buffered -v Warning "
+                 "!cd bda/src && PYTORCH_ALLOC_CONF=expandable_segments:True python aws_bigce.py --model meta 2>&1 | grep --line-buffered -v Warning "
                  "| tee -a ../outputs/log_big_meta.txt | grep --line-buffered -E 'training|saved|scoring|done|Error|loss|[0-9]/[0-9]'\n"
-                 "!cd bda/src && python aws_bigce.py --model rev 2>&1 | grep --line-buffered -v Warning "
+                 "!cd bda/src && PYTORCH_ALLOC_CONF=expandable_segments:True python aws_bigce.py --model rev 2>&1 | grep --line-buffered -v Warning "
                  "| tee -a ../outputs/log_big_rev.txt | grep --line-buffered -E 'training|saved|scoring|done|Error|loss|[0-9]/[0-9]'"),
         ("code", "# 5. pack the scores for download (file browser: right-click big_scores.zip -> Download)\n"
                  "import glob, zipfile\n"

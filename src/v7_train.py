@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--batch-lists", type=int, default=4)
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--tag", default="_st2")
+    parser.add_argument("--base", default=L12, help="e.g. cross-encoder/ms-marco-electra-base")
+    parser.add_argument("--name", default=None, help="model name prefix (default: reranker_listwise_L12 / reranker_rev2_L12)")
     parser.add_argument("--full", action="store_true",
                         help="final model: also train on the 2,000 validation instances (negatives from the v8 pool)")
     args = parser.parse_args()
@@ -44,13 +46,13 @@ def main():
     if args.model == "meta":
         ds = concatenate_datasets([build_listwise_dataset(tr, cand, catalog),
                                    build_listwise_dataset(extra, extra_cand, catalog, seed=1)]).shuffle(seed=42)
-        out = ROOT / "models" / f"reranker_listwise_L12{args.tag}"
+        out = ROOT / "models" / f"{args.name or 'reranker_listwise_L12'}{args.tag}"
     else:
         known = {id2idx[x["item_id"]]: review_texts(x) for x in tr}
         ds = concatenate_datasets([build_rev_dataset(tr, cand, catalog, known),
                                    build_rev_dataset(extra, extra_cand, catalog, known, seed=1)]).shuffle(seed=42)
-        out = ROOT / "models" / f"reranker_rev2_L12{args.tag}"
-    train_reranker(ds, out, loss_name="listwise", epochs=1, base=L12, batch_lists=args.batch_lists,
+        out = ROOT / "models" / f"{args.name or 'reranker_rev2_L12'}{args.tag}"
+    train_reranker(ds, out, loss_name="listwise", epochs=1, base=args.base, batch_lists=args.batch_lists,
                    grad_accum=args.grad_accum)
     print(f"Saved {out}")
 

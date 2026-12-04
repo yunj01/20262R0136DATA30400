@@ -24,6 +24,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prefix", default="v7")
     parser.add_argument("--splits", default="valA,valB,valA3,test")
+    parser.add_argument("--models", default=None,
+                        help="kind:model:cache,... (default: the three v8 extras); output name from --out")
+    parser.add_argument("--out", default="ce_extra")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
@@ -39,8 +42,9 @@ def main():
               "test": (revT, test, None)}
     splits = {s: splits[s] for s in args.splits.split(",")}
 
+    extra = [tuple(m.split(":")) for m in args.models.split(",")] if args.models else EXTRA
     out = {s: [] for s in splits}
-    for kind, model_name, cache in EXTRA:
+    for kind, model_name, cache in extra:
         model = load_reranker(ROOT / "models" / model_name)
         for s, (rev, insts, sub) in splits.items():
             idx = np.take_along_axis(np.load(OUTPUT_DIR / f"{args.prefix}_{s}_cand.npy"),
@@ -56,8 +60,8 @@ def main():
             out[s].append(sc)
         del model
     for s in splits:
-        np.save(OUTPUT_DIR / f"{args.prefix}_ce_extra_{s}.npy", np.stack(out[s], -1))
-        print(f"saved {args.prefix}_ce_extra_{s}.npy", flush=True)
+        np.save(OUTPUT_DIR / f"{args.prefix}_{args.out}_{s}.npy", np.stack(out[s], -1))
+        print(f"saved {args.prefix}_{args.out}_{s}.npy", flush=True)
 
 
 if __name__ == "__main__":
