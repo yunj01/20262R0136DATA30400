@@ -18,7 +18,7 @@ Given five reviews of the same product, retrieve the top-10 candidate products f
 ## Setup
 
 1. Place the provided dataset files in `data/` (see `data/README.md`).
-2. Python 3.12, one CUDA GPU (8 GB is enough). Install dependencies: `pip install -r requirements.txt`
+2. Python 3.11, one CUDA GPU (8 GB is enough). Install dependencies: `pip install -r requirements.txt`
    (PyTorch from the CUDA wheel index, e.g. `--index-url https://download.pytorch.org/whl/cu128`).
 
 ## Reproducing the final results
