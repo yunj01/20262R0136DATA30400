@@ -90,10 +90,16 @@ def build(s, known_meta, qmeta, q_days, known_days):
         rc = np.load(OUTPUT_DIR / f"{PREFIX}_revce_{s}.npy")
         for c in range(rc.shape[-1]):
             cols += [zscore(rc[:, :, c]), rank_in_row(rc[:, :, c])]
+    for t in MORE:  # further score files, e.g. big_meta_{p}_{s} (aws_bigce.py), {p}_ce_electra3_{s}
+        mx = np.load(OUTPUT_DIR / (t.format(p=PREFIX, s=s) + ".npy"))
+        mx = mx[:, :, None] if mx.ndim == 2 else mx
+        for c in range(mx.shape[-1]):
+            cols += [zscore(mx[:, :, c]), rank_in_row(mx[:, :, c])]
     return idx, np.stack(cols, -1).astype(np.float32)
 
 
 PREFIX = "v6"
+MORE = []
 EXTRA_CE = False
 LEX = False
 REVCE = False
@@ -132,6 +138,8 @@ def main():
     parser.add_argument("--extra-ce", action="store_true")
     parser.add_argument("--lex", action="store_true")
     parser.add_argument("--revce", action="store_true")
+    parser.add_argument("--more", default="", help="comma-separated score-file templates with {p} and {s}")
+    parser.add_argument("--more-tag", default="m", help="tag of the --more feature set in output names")
     parser.add_argument("--name", default=None)
     parser.add_argument("--test-prefix", default=None, help="test features from the final (full-data) models")
     args = parser.parse_args()
@@ -148,7 +156,13 @@ def main():
     if args.revce:
         REVCE = True
         FEATURES.extend(f"{k}_revce_{n}" for n in ("max", "mean") for k in ("z", "rank"))
-    tag = ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "")
+    if args.more:
+        MORE.extend(args.more.split(","))
+        for t in MORE:
+            sample = np.load(OUTPUT_DIR / (t.format(p=PREFIX, s="valA") + ".npy"))
+            for c in range(1 if sample.ndim == 2 else sample.shape[-1]):
+                FEATURES.extend(f"{k}_{t.format(p='', s='').strip('_')}_{c}" for k in ("z", "rank"))
+    tag = ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "") + (args.more_tag if MORE else "")
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)

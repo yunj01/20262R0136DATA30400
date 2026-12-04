@@ -18,11 +18,29 @@ Given five reviews of the same product, retrieve the top-10 candidate products f
 ## Setup
 
 1. Place the provided dataset files in `data/` (see `data/README.md`).
-2. Install dependencies: _TBD_
+2. Python 3.12, one CUDA GPU (8 GB is enough). Install dependencies: `pip install -r requirements.txt`
+   (PyTorch from the CUDA wheel index, e.g. `--index-url https://download.pytorch.org/whl/cu128`).
 
 ## Reproducing the final results
 
-_TBD_
+```bash
+bash run.sh            # set PY=/path/to/python if `python` is not the right interpreter
+```
+
+`run.sh` runs the whole pipeline from the raw data to the final submission (`submissions/*_v9ens_dual.csv`,
+Kaggle Recall@10 0.826), about 20 hours on one 8 GB GPU. Steps (logs in `outputs/log_*.txt`):
+
+1. Fine-tuned Contriever bi-encoder + BM25 hybrid retrieval; cached candidates (`train_biencoder.py`, `stage1.py`).
+2. Cross-encoder re-rankers: MiniLM-L12 list-wise, review-aware rev2, ELECTRA-base.
+3. Self-training round 1 (pseudo-labels for the bi-encoder).
+4. v6: GCN product embeddings + time-aware candidate pool, cross-encoder scores, LambdaRank fusion; pseudo-labels for round 2.
+5. Round 2 (v7 pool): all encoders re-trained with pseudo-labels; extra re-ranker and per-review features; tuned LambdaRank.
+6. Round 3 (v8 pool), same pipeline with the round-2 pseudo-labels.
+7. Final ensemble of the round-2 and round-3 LambdaRank scores + dual softmax (`ens_rounds.py 0.5`).
+
+All random seeds are fixed (`common.SEED = 42`); GPU non-determinism can still move scores by a few 0.001.
+No LLM API is used. Only the provided dataset and generic pre-trained models (Contriever-msmarco,
+ms-marco cross-encoders) are used.
 
 ## Experiment log
 
