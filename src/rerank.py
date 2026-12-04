@@ -40,22 +40,25 @@ def to_pointwise(dataset):
     return Dataset.from_dict({"query": q, "doc": d, "label": y}).shuffle(seed=SEED)
 
 
-def train_reranker(dataset, out_dir, loss_name="listwise", epochs=1, base=BASE_RERANKER, batch_lists=8, grad_accum=1):
+def train_reranker(dataset, out_dir, loss_name="listwise", epochs=1, base=BASE_RERANKER, batch_lists=8, grad_accum=1,
+                   lr=2e-5, bf16=False, max_length=MAX_LENGTH, mini_batch=32, grad_ckpt=False):
     """Learning-to-rank objectives (lecture 10):
     pointwise: binary cross-entropy per (query, doc) pair
     pairwise : RankNet, relevant doc scored above each irrelevant doc
     listwise : ListNet, softmax cross-entropy over the whole candidate list
     """
-    model = CrossEncoder(base, num_labels=1, max_length=MAX_LENGTH)
+    model = CrossEncoder(base, num_labels=1, max_length=max_length)
+    if grad_ckpt:
+        model.model.gradient_checkpointing_enable()
     batch_size = batch_lists                # lists per step
     if loss_name == "pointwise":
         dataset = to_pointwise(dataset)
         loss = losses.BinaryCrossEntropyLoss(model)
         batch_size = batch_lists * 8        # pairs per step (same number of docs as 8-doc lists)
     elif loss_name == "pairwise":
-        loss = losses.RankNetLoss(model, mini_batch_size=32)
+        loss = losses.RankNetLoss(model, mini_batch_size=mini_batch)
     elif loss_name == "listwise":
-        loss = losses.ListNetLoss(model, mini_batch_size=32)
+        loss = losses.ListNetLoss(model, mini_batch_size=mini_batch)
     else:
         raise ValueError(loss_name)
     args = CrossEncoderTrainingArguments(
@@ -63,9 +66,10 @@ def train_reranker(dataset, out_dir, loss_name="listwise", epochs=1, base=BASE_R
         num_train_epochs=epochs,
         per_device_train_batch_size=batch_size,
         gradient_accumulation_steps=grad_accum,
-        learning_rate=2e-5,
+        learning_rate=lr,
         warmup_ratio=0.1,
-        fp16=True,
+        fp16=not bf16,
+        bf16=bf16,
         save_strategy="no",
         logging_steps=100,
         seed=SEED,
