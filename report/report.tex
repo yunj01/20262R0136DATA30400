@@ -1,0 +1,307 @@
+%% DATA304 Final Project report -- ACM small standard format (acmart, acmsmall).
+%% Compile on Overleaf with the ACM template (pdfLaTeX); report.tex is self-contained (figure in TikZ).
+\documentclass[acmsmall,nonacm]{acmart}
+\settopmatter{printacmref=false, printccs=false, printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+
+\begin{document}
+
+\title{Which Product Are These Reviews About? Multi-Stage Retrieval, Learned Fusion and Self-Training for Review-to-Product Matching}
+\subtitle{DATA304 Big Data Analysis, Final Project}
+\author{Yunje Lee}
+\affiliation{\institution{Korea University}\country{Student ID 2022320317}}
+
+\begin{abstract}
+Given five reviews of one product, the task is to return ten candidates from a catalog of 50,000 Amazon products,
+scored by Recall@10. Our solution is a three-stage pipeline: (1) hybrid retrieval with BM25 and a fine-tuned
+Contriever bi-encoder whose product vectors are enriched with graph neighbours and the known training reviews, plus a
+time-aware candidate pool; (2) a set of cross-encoder re-rankers, from MiniLM-L12 to DeBERTa-v3-large, including a
+review-aware re-ranker that also reads the known reviews of a product; and (3) LightGBM LambdaRank fusion of 80+
+per-pair features, trained on a validation design that mirrors the two test situations (product seen / not seen in
+training). Three rounds of self-training on confident test predictions and a test-scale dual-softmax step that lets
+test queries compete for products complete the system. The final submission reaches Recall@10 = 0.8734 on the public
+Kaggle leaderboard, up from 0.4605 for BM25, 0.5895 for a fine-tuned dense retriever and 0.8000 for the first
+learning-to-rank model.
+\end{abstract}
+
+\maketitle
+
+\section{Task and Data}
+\label{sec:data}
+The training set has 20,000 instances, each with five reviews (text, rating, timestamp) and the gold product id;
+the catalog has 50,000 products (title, store, feature bullets, description); the test set has 19,858 five-review
+queries. Two properties of the data shaped the whole design.
+
+\paragraph{Seen and unseen products.} A product occurs in at most one training instance, but a test query may describe a
+product that also occurs in training. Removing all training products from our candidate lists dropped the Kaggle
+score from 0.87 to 0.4167, so roughly half of the test products are ``seen''. For those, the five training reviews of
+the product are a much stronger signal than its metadata (reviews of the same product share vocabulary, complaints
+and writing period), while unseen products can only be matched through their metadata.
+
+\paragraph{Validation design.} We hold out 2,000 training instances (seed 42). Their products are removed from the
+``known review'' pool, so the original split (\emph{valA}: five-review query, product has no known reviews)
+simulates only unseen products. To simulate seen products we split every held-out instance 3/2: three reviews form
+the query and the other two are attached to the product as known reviews (\emph{valB}); \emph{valA3} uses the same
+three-review query with no known reviews. The learning-to-rank model is trained and cross-validated (5-fold, grouped by
+instance) on valA3 $\cup$ valB, which have identical queries, so the model cannot tell the two situations apart from
+the query (split-identification accuracy 0.55). When we first used five-review valA queries instead, the ranker could
+identify the split with 77\% accuracy and the CV score was inflated (0.757 vs.\ 0.69), a shortcut that did not transfer
+to test. The original valA is scored out-of-fold as a shift check. Validation noise is about $\pm0.01$; the public
+leaderboard is computed on part of the test set and moves by about $\pm0.002$ between near-identical submissions.
+
+\section{Framework}
+\label{sec:framework}
+Figure~\ref{fig:framework} shows the final system. Every stage narrows the candidate set and adds more expensive
+evidence: the stage-1 pool of 130 products contains the gold product for 88\% of valA queries, the cross-encoders read
+the top-50 of this pool, and the learned fusion orders them.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=3.2mm and 4mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=8mm},
+  data/.style={box, fill=gray!12},
+  stage/.style={box, fill=blue!7},
+  arr/.style={-{Latex[length=1.6mm]}}]
+\node[data] (q) {5 query reviews\\(text, rating, date)};
+\node[data, below=of q] (cat) {catalog metadata\\title, store, features, descr.};
+\node[data, below=of cat] (tr) {training instances\\(known reviews of\\seen products)};
+\node[stage, right=6mm of cat, text width=34mm] (s1) {\textbf{Stage 1: retrieval}\\
+BM25 (metadata) + fine-tuned Contriever with GCN product vectors $-$ hubness\\
++ BM25 over known reviews (bonus)\\+ time-aware pool $\Rightarrow$ top-130};
+\node[stage, right=5mm of s1, text width=37mm] (s2) {\textbf{Stage 2: cross-encoders} (top-50)\\
+metadata: MiniLM-L12, ELECTRA, DeBERTa-v3-large\\
+review-aware (item = metadata + 2 known reviews): MiniLM-L12, ELECTRA, DeBERTa-v3-large};
+\node[stage, below=of s2, text width=37mm] (feat) {\textbf{Pair features}\\
+z-score + rank of each score; date gap / rating gap to known reviews; per-review dense, BM25, title coverage, store mention};
+\node[stage, left=5mm of feat, text width=34mm] (ltr) {\textbf{Stage 3: LambdaRank}\\
+LightGBM, 2 feature sets $\times$ 2 round counts, z-score averaged};
+\node[stage, below=of ltr, text width=34mm] (ens) {\textbf{Round ensemble}\\
+rounds 2 + 3 (weight 0.7)\\+ test-scale dual softmax};
+\node[data, right=5mm of ens] (out) {top-10\\product IDs};
+\node[stage, below=of tr, text width=30mm, fill=orange!10] (st) {\textbf{Self-training}\\confident test top-1\\$\rightarrow$ pseudo-labels,\\re-train all encoders\\(3 rounds)};
+\draw[arr] (q) -| ([xshift=-3mm]s1.west) -- (s1.west);
+\draw[arr] (cat) -- (s1);
+\draw[arr] (tr.east) -| ([xshift=-3mm]s1.west);
+\draw[arr] (s1) -- (s2);
+\draw[arr] (s2) -- (feat);
+\draw[arr] (feat) -- (ltr);
+\draw[arr] (ltr) -- (ens);
+\draw[arr] (ens) -- (out);
+\draw[arr, dashed] (ltr.south west) to[bend right=10] (st.north east);
+\draw[arr, dashed] (st.west) to[bend left=35] (q.west);
+\end{tikzpicture}
+\caption{Overall framework of the final solution, from the five reviews and the product metadata to the ten product IDs.
+The dashed loop is repeated three times (pools v6 $\rightarrow$ v7 $\rightarrow$ v8); the final LambdaRank
+uses the round-2 (v7) and round-3 (v8) pools.}
+\label{fig:framework}
+\end{figure}
+
+\subsection{Stage 1: candidate retrieval}
+\paragraph{Text representation.} A product is the concatenation of title, store, feature bullets and description.
+A query is the concatenation of the five reviews, but each review is first cut to a fixed number of words (60 for
+the bi-encoder, 40 for the cross-encoders). Without this cut, one long review fills the 256--512 token window and the
+other four reviews, which often contain the brand or size, are lost (+1.5 points R@10 for the bi-encoder).
+
+\paragraph{Sparse and dense scores.} BM25 ($k_1{=}1.5$, $b{=}1.0$) over the metadata captures exact brand and model
+tokens. The dense score uses Contriever-msmarco fine-tuned on the 18,000 training instances (Section~\ref{sec:train}).
+Product vectors are enriched by one parameter-free GCN propagation step over a product graph (10-NN over metadata
+embeddings plus same-store edges) and over the product's known review group:
+$h_i = \mathrm{norm}(e^{\mathrm{meta}}_i + 0.5\,\overline{e}^{\,\mathrm{rev}}_i + 0.25\,\overline{e}^{\,\mathrm{nbr}}_i)$.
+Popular ``hub'' products that are close to many queries are penalised by their mean similarity to a sample of
+training queries (hubness correction). For seen products, BM25 between the query and the product's known reviews is
+added as a thresholded bonus. The stage-1 score is a weighted sum of per-query z-scores.
+
+\paragraph{Time-aware pool.} Reviews of one product are written in the same period. For seen products we compute the
+gap between the median query review date and the median known review date; the top-100 by stage-1 score are merged
+with the top-100 by stage-1 + date score (130 products on average). Date agreement was the largest single gain on the leaderboard (0.7484 $\rightarrow$ 0.7967 with the
+date and rating features).
+
+\subsection{Stage 2: cross-encoder re-rankers}
+Cross-encoders read the query and the product text jointly, so they can check the details a bi-encoder averages
+away (``2-pack'', ``9 inch'', a brand mentioned in one review). We use two families:
+\begin{itemize}
+\item \textbf{Metadata re-rankers} score (query, metadata). Backbones: MiniLM-L12 and ELECTRA-base (ms-marco
+cross-encoders, 8 GB GPU) and DeBERTa-v3-large (trained on an AWS SageMaker L4 GPU).
+\item \textbf{Review-aware re-rankers} score (query, metadata + known reviews). They see exactly two known reviews
+for every seen product (and none for unseen ones) and a three-review query, in training, validation and test alike.
+Our first version showed all known reviews at training time; it reached 0.80 on valB but only 0.651 on Kaggle because it learned
+``products with attached reviews are the answer'', a shortcut that is wrong for the half of the test whose product
+is unseen. Fixing the number of known reviews removed the shortcut (0.7191).
+\end{itemize}
+
+\subsection{Stage 3: learned fusion with LambdaRank}
+For every (query, candidate) pair we build per-query normalised features: z-score and within-query rank of every
+retrieval and cross-encoder score (9 cross-encoders in the final model), whether the product is seen, the date gap,
+the share of known reviews within 7/30 days of the query, the rating gap, and per-review matching features (max and
+mean over the five reviews of the dense similarity and BM25 against the metadata, IDF-weighted title-token coverage,
+and the share of reviews that mention the store name). Per-query normalisation removes score-scale differences
+between queries, and between the 3-review validation queries and 5-review test queries. Features that grow with the
+number of known reviews are excluded, because seen validation products have two known reviews and test products five.
+A LightGBM LambdaRank model (NDCG objective, 15 leaves, feature fraction 0.5, 250 rounds, 5 bagged seeds) is trained
+on valA3 $\cup$ valB. The final model averages, after per-query z-scoring, four LambdaRank models: 250 and 150 boosting
+rounds, each with and without the review-aware DeBERTa-v3-large score (Section~\ref{sec:results}).
+
+\subsection{Test-scale competition: dual softmax}
+Each product is the answer to at most one query, but a similar product can win the top-1 for several queries. We
+re-score $s_{qi}$ with a dual softmax over queries and over products,
+$s'_{qi} = \log\mathrm{softmax}_i(s_{qi}/\tau) + \gamma \log\mathrm{softmax}_q(s_{qi}/\tau)$, so that a product that is
+a strong match for another query loses rank here. The test set has 10$\times$ more queries than validation, so the
+column softmax is much sharper at test time; the validation-optimal $\tau{=}2$ was too weak on test, and we
+selected $\tau{=}0.75$, $\gamma{=}1$ with a small leaderboard sweep (Table~\ref{tab:tau}).
+
+\section{Training}
+\label{sec:train}
+\paragraph{Bi-encoder.} Contriever-msmarco, fine-tuned for two epochs with the Multiple-Negatives Ranking loss
+(InfoNCE over in-batch negatives) plus one BM25 hard negative per query; GradCache lets a batch of 64 queries fit in 8 GB.
+Fine-tuning moved validation R@10 of dense retrieval from 0.4165 to 0.5885.
+
+\paragraph{Cross-encoders.} List-wise training: each list has the gold product and 7 hard negatives from the stage-1
+pool, and the loss is ListNet (softmax cross-entropy over the list). On MiniLM-L12, ListNet (0.6905) beat point-wise
+BCE (0.6880) and pair-wise RankNet (0.6850). The review-aware model draws a random 3/2 split of each training instance
+and, with probability 0.5, attaches the two held-out reviews to the gold product (seen) or not (unseen); negatives
+that are training products always carry two of their own reviews. DeBERTa-v3-large uses the same recipe (2 epochs,
+learning rate $10^{-5}$, gradient accumulation over 16 lists). All backbones are generic pre-trained models; none was fine-tuned on
+Amazon product data.
+
+\paragraph{Self-training.} Test queries are unlabeled but numerous. After each round we take the LambdaRank top-1
+probability over the pool and choose the threshold at which the out-of-fold validation top-1 precision is
+$\ge$0.85 (0.80 in round 1); test queries above it become pseudo-labeled instances (4,212 in round 1, 5,022 in
+round 2, 6,110 in round 3). Pseudo-labels that point to a validation product are dropped so that validation stays clean.
+All encoders (bi-encoder, all cross-encoders) are re-trained on training + pseudo-labeled instances and the whole
+pipeline is re-run (pools v6, v7, v8). Pseudo-labels let the models adapt to the vocabulary and product mix of the
+test queries; the precision threshold keeps label noise low (about 15\% wrong labels).
+
+\paragraph{Round ensemble.} The round-2 and round-3 LambdaRank scores are z-scored and averaged (weight 0.7 on round 3)
+over the union of the two pools. The rounds use different encoders and pools, so their errors are partly independent.
+
+\section{Results}
+\label{sec:results}
+Table~\ref{tab:main} lists the main experiments in the order in which they were made. Validation numbers are
+R@10 on valA (unseen products only) unless marked; Kaggle numbers are the public leaderboard.
+
+\begin{table}[t]
+\caption{Main results (Recall@10). $^\dagger$5-fold CV mean of valA3 and valB (Section~\ref{sec:data}).}
+\label{tab:main}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Method & Val & Kaggle \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Lexical and dense retrieval (class baselines)}}\\
+BM25 on metadata, 5 reviews concatenated & 0.4370 & 0.4605 \\
+BM25, each review searched separately, scores summed & 0.4000 & -- \\
+BM25 on metadata + appended known training reviews (document expansion) & -- & 0.5538 \\
+Contriever-msmarco zero-shot (dense retrieval) & 0.4165 & -- \\
+Contriever fine-tuned (MNRL + BM25 hard negative), per-review truncation & 0.6035 & 0.5895 \\
+Hybrid BM25 + dense & 0.6405 & -- \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Re-ranking and seen products}}\\
++ MiniLM-L12 + ELECTRA cross-encoders, dual softmax ($\tau{=}2$) & 0.7035 & 0.7195 \\
+Stage 1 with known-review BM25 bonus + L12 + dual softmax & 0.6360 & 0.7478 \\
++ review-aware cross-encoder (fixed 2 known reviews) & 0.6345 & 0.7589 \\
++ GCN product vectors, hubness correction & 0.6425 & 0.7484 \\
++ date / rating agreement with known reviews & 0.6130 & 0.7967 \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Learning to rank and self-training}}\\
+v6: time-aware pool + LambdaRank fusion & 0.7113$^\dagger$ & 0.8000 \\
+v7: self-training round 2 & 0.7138$^\dagger$ & 0.8027 \\
+v8: + 3 extra re-rankers + per-review matching features & 0.7240$^\dagger$ & 0.8095 \\
+tuned LambdaRank (15 leaves, feature fraction 0.5, 5 seeds) & -- & 0.8244 \\
+self-training round 3 + round ensemble & -- & 0.8262 \\
++ test-scale dual softmax ($\gamma{=}1$, $\tau{=}0.5$) & -- & 0.8308 \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Larger re-rankers as LambdaRank features}}\\
++ round-3 ELECTRA re-rankers + DeBERTa-v3-large metadata re-ranker (round 3 only) & 0.7290$^\dagger$ & 0.8652 \\
+round ensemble, two round counts averaged (xlE3Bm), $\tau{=}0.75$ & -- & 0.8717 \\
++ review-aware DeBERTa-v3-large re-ranker (xlE3BRm) & 0.7388$^\dagger$ & 0.8710 \\
+\textbf{Final: average of xlE3Bm and xlE3BRm (xlMIX), $\tau{=}0.75$} & -- & \textbf{0.8734} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Class baselines.} BM25 (0.4605) is a strong start because reviews often name the brand, the product type
+and sizes. Searching reviews one by one and summing is worse (0.4000): single reviews are short and match many
+products. Dense retrieval zero-shot (0.4165 val) is \emph{below} BM25: Contriever was trained on question-passage
+pairs, and reviews describe experience (``my kids love it'') rather than the attributes in the metadata. Fine-tuning
+on the review$\to$product pairs closes this gap (0.5895 Kaggle), and the hybrid is better than both. Learning to rank
+contributes at two levels: list-wise fine-tuning of the cross-encoders (ListNet), and LambdaRank fusion of all
+scores, which replaced hand-tuned score weights and gave the largest jump of the learning stage (0.7967 $\rightarrow$
+0.8000 despite fewer hand-made rules, then 0.8244 with more features and tuning).
+
+\paragraph{What mattered most.} Three ideas account for most of the improvement from 0.72 to 0.87:
+(i) treating seen products differently -- known reviews, review dates and ratings (+0.08 on Kaggle), which no
+metadata-only method can use; (ii) LambdaRank over many weak signals with per-query normalisation and a validation set
+that matches the test situations (+0.03); (iii) larger cross-encoders as extra LambdaRank features (+0.035), where
+DeBERTa-v3-large was by far the most important feature (highest LightGBM gain, ahead of the stage-1 rank).
+
+\paragraph{Validation vs. leaderboard.} The review-aware DeBERTa-v3-large score raised the round-3 CV mean from 0.7290
+to 0.7388 and was the feature with the highest gain, but alone it did not improve the public score (0.8710 vs.\
+0.8717). Averaging the LambdaRank models with and without it did (0.8734); adding further members (a 7-leaf model:
+0.8729; round-4 ELECTRA re-rankers: 0.8734) changed the score by less than the leaderboard noise, so we stopped and kept
+the simpler model.
+
+\paragraph{Negative results.} A classifier that predicts whether the product is seen (AUC 0.77) did not help as a
+mixture gate, although an oracle gate would give +8 points. Sinkhorn normalisation instead of the dual softmax
+(0.8627), a deeper re-ranking pool (100 instead of 50), an ensemble of three bi-encoders, label propagation of
+categories and a review-to-review encoder gave no gain. Removing training products from the candidates collapsed
+the score (BM25: 0.2605, final model: 0.4167).
+
+\begin{table}[t]
+\caption{Dual-softmax temperature (final model family, $\gamma{=}1$, Kaggle public).}
+\label{tab:tau}
+\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+$\tau$ & 0.5 & 0.6 & 0.65 & 0.7 & 0.75 & 0.8 & 0.85 & 0.9 \\
+\midrule
+xlE3Bm & 0.8693 & 0.8702 & -- & 0.8706 & 0.8717 & 0.8714 & -- & 0.8702 \\
+xlMIX (final) & -- & -- & 0.8727 & -- & \textbf{0.8734} & -- & 0.8733 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Case Study}
+\label{sec:case}
+We inspect the final model's out-of-fold ranking on valA (unseen products; R@10 = 0.762). The gold product is in the
+stage-1 pool for 88\% of the queries; for the remaining 12\% no later stage can recover it. Within the pool, 235 of
+2,000 queries have the gold product at ranks 11--50.
+
+\paragraph{Success: query TR01368 (oil sprayer).} The gold product, a TAOUNOA two-pack 200\,ml glass olive-oil
+sprayer with brush, is only rank 18 in stage 1. The pool contains a dozen almost identical glass oil sprayers from
+other stores (Hurikry 210\,ml, SweeHo 120\,ml, \dots). Lexical and dense features cannot separate them: the
+per-review dense and BM25 maxima, and the title coverage, of the gold product and of the stage-1 favourite are almost
+equal (title coverage 0.38 vs.\ 0.39). The two DeBERTa-v3-large re-rankers, however, give the gold product a
+per-query z-score of 2.8 (metadata) and 4.0 (review-aware) against $-0.3$ and 0.5 for the stage-1 favourite, and
+LambdaRank moves it to rank 1.
+\textit{[Author: add the review details that identify the product, e.g. whether the reviews mention the pack size,
+the brush or the capacity.]}
+Cross-encoders compare such attributes token by token, which bi-encoder vectors and bag-of-words scores average away.
+
+\paragraph{Failure: query TR02678 (shoe rack).} The gold product is a SONGMICS 7-tier fabric shoe cabinet with a dust
+cover (stage-1 rank 31, final rank 11). The top-2 predictions are SONGMICS 10-tier racks with a dust cover from the same
+store; both are seen products. The metadata of the three products differs only in the number of tiers and pairs,
+and the review-aware DeBERTa-v3-large score prefers the 10-tier rack (z 1.6 vs.\ $-0.7$ for the gold product).
+\textit{[Author: add what the reviews say, e.g. whether any review states the number of tiers or pairs.]}
+Two weaknesses show here. First, variants of one product line (size, colour, pack) are near-duplicates; unless a
+review states the distinguishing number, the task is ambiguous. Second, a seen product carries evidence (known reviews,
+dates) that an unseen product cannot have, so when the gold product is unseen, a similar seen product from the same
+store is over-preferred. The validation design (valA3 vs.\ valB) limits but does not remove this bias. A similar
+failure (TR01403) confuses two wooden salt mills of the same brand (Cole \& Mason Keswick vs.\ Oxford).
+
+\paragraph{Limitations.} The pipeline is heavy (about 22 GPU-hours on an 8 GB GPU plus 36 GPU-hours on an L4), the
+dual-softmax temperature was chosen with leaderboard feedback because the validation set is too small to show
+test-scale competition, and the remaining errors are dominated by recall misses in stage 1 and same-line variants.
+
+\section{Conclusion}
+Matching reviews to products benefits from treating the problem as two problems: seen products are best matched
+through their known reviews and review dates, unseen products through careful reading of metadata by cross-encoders.
+A learning-to-rank layer over many normalised signals, trained on a validation set that mirrors both situations,
+combines them; self-training adapts all models to the test queries. The final system reaches 0.8734 public Recall@10.
+No LLM API was used in the pipeline and no review text was sent to any external service; only the provided data and
+generic pre-trained models (Contriever-msmarco, ms-marco MiniLM/ELECTRA cross-encoders, DeBERTa-v3-large) were used.
+Code: private GitHub repository \texttt{yunj01/20262R0136DATA30400} (\texttt{run.sh} reproduces the final submission).
+
+\end{document}
