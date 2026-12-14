@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproduces the final submission (submissions/*_v13ens_g1.0_t0.75_xlE3Bm_xlE3Bm_w0.7.csv, Kaggle public 0.87168).
+# Reproduces the final submission (submissions/*_v13ens_g1.0_t0.75_xlMIX_xlMIX_w0.7.csv, Kaggle public 0.87340).
 # Usage: bash run.sh            (expects data/ as described in data/README.md and a CUDA GPU with >= 8 GB)
 # Every step writes its logs to outputs/log_*.txt. Total time on one RTX-class 8 GB GPU: roughly 20 hours.
 set -euo pipefail
@@ -59,6 +59,9 @@ for p in v7 v8; do run electra3_$p v8_extra_ce.py --prefix $p --out ce_electra3 
 
 # ---- 7. DeBERTa-v3-large list-wise re-ranker (SageMaker GPU, see notebooks/bda_bigce.ipynb) ----
 # python aws_bigce.py --model meta   -> outputs/big_meta_{v7,v8}_{valA,valB,valA3,test}.npy   (~24 GB GPU)
+# python aws_bigce.py --model rev    -> outputs/big_rev_{v7,v8}_{valA,valB,valA3,test}.npy
+#   test scoring split across machines: --splits test --chunks 0-4 (one GPU), --chunks 5-10 (another), then rerun
+#   with --splits test once all part files are in outputs/ to assemble them
 
 # ---- 8. LambdaRank with the extra scores, two round counts averaged, round ensemble + dual softmax ----
 MORE="{p}_ce_electra3_{s},big_meta_{p}_{s}"
@@ -67,5 +70,12 @@ for p in v7 v8; do
   run ltrE3Bs_$p v6_ltr.py --prefix $p --extra-ce --lex --leaves 15 --feature-fraction 0.5 --rounds 150 --bag 5 --more "$MORE" --more-tag E3Bs
 done
 run avg          avg_ltr.py xlE3Bm xlE3B xlE3Bs
-ENS_W=0.7 ENS_TAGS=xlE3Bm,xlE3Bm run ens ens_compete.py 1 0.75    # -> submissions/*_v13ens_g1.0_t0.75_xlE3Bm_xlE3Bm_w0.7.csv
+MORE="{p}_ce_electra3_{s},big_meta_{p}_{s},big_rev_{p}_{s}"
+for p in v7 v8; do
+  run ltrE3BR_$p  v6_ltr.py --prefix $p $LTR --more "$MORE" --more-tag E3BR
+  run ltrE3BRs_$p v6_ltr.py --prefix $p --extra-ce --lex --leaves 15 --feature-fraction 0.5 --rounds 150 --bag 5 --more "$MORE" --more-tag E3BRs
+done
+run avgR         avg_ltr.py xlE3BRm xlE3BR xlE3BRs
+run mix          avg_ltr.py xlMIX xlE3Bm xlE3BRm
+ENS_W=0.7 ENS_TAGS=xlMIX,xlMIX run ens ens_compete.py 1 0.75    # -> submissions/*_v13ens_g1.0_t0.75_xlMIX_xlMIX_w0.7.csv
 grep -a "Saved" $O/log_ens.txt
