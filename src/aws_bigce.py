@@ -44,17 +44,23 @@ def main():
     parser.add_argument("--score-batch", type=int, default=64)
     parser.add_argument("--max-train", type=int, default=0, help="debug: use only this many training lists")
     parser.add_argument("--max-rows", type=int, default=0, help="debug: score only this many queries per split")
+    parser.add_argument("--splits", default="valA,valB,valA3,test", help="splits to score")
+    parser.add_argument("--chunks", default="", help="only score these chunk indices, e.g. 6-10 (to split a run across machines)")
+    parser.add_argument("--pseudo", default="pseudo_v8", help="test pseudo-label file stem in outputs/")
+    parser.add_argument("--tag", default="", help="suffix of the model dir and score files, e.g. _base")
     args = parser.parse_args()
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)
     id2idx = {c["item_id"]: i for i, c in enumerate(catalog)}
-    out = ROOT / "models" / f"bigce_{args.model}"
+    out = ROOT / "models" / f"bigce_{args.model}{args.tag}"
+    name = f"{args.model}{args.tag}"
+    lo, hi = map(int, args.chunks.split("-")) if args.chunks else (0, 0)
 
     if not (out / "config.json").exists():
-        pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(OUTPUT_DIR / "pseudo_v8.json", encoding="utf-8"))}
+        pseudo = {p["query_id"]: p["item_id"] for p in json.load(open(OUTPUT_DIR / f"{args.pseudo}.json", encoding="utf-8"))}
         extra = [dict(x, item_id=pseudo[x["query_id"]]) for x in test if x["query_id"] in pseudo]
-        extra_cand = np.load(OUTPUT_DIR / "pseudo_v8_cand.npy")
+        extra_cand = np.load(OUTPUT_DIR / f"{args.pseudo}_cand.npy")
         cand = np.load(OUTPUT_DIR / "cand_train.npy")
         if args.model == "meta":
             ds = concatenate_datasets([build_listwise_dataset(tr, cand, catalog),
@@ -84,7 +90,9 @@ def main():
               "test": (revT, test, None)}
     pools = args.pools.split(",")
     for s, (rev, insts, sub) in splits.items():
-        paths = {p: OUTPUT_DIR / f"big_{args.model}_{p}_{s}.npy" for p in pools}
+        if s not in args.splits.split(","):
+            continue
+        paths = {p: OUTPUT_DIR / f"big_{name}_{p}_{s}.npy" for p in pools}
         if all(x.exists() for x in paths.values()):
             continue
         idx = {p: np.take_along_axis(np.load(OUTPUT_DIR / f"{p}_{s}_cand.npy"),
@@ -102,14 +110,19 @@ def main():
         log(f"{s}: scoring {len(keys)} pairs")
         sc = []
         for c, start in enumerate(range(0, len(keys), CHUNK)):  # chunk files make long runs resumable
-            part = OUTPUT_DIR / f"big_{args.model}_{s}_part{c}.npy"
+            part = OUTPUT_DIR / f"big_{name}_{s}_part{c}.npy"
             if part.exists():
                 sc.append(np.load(part))
+                continue
+            if args.chunks and not (lo <= c <= hi):
                 continue
             sc.append(model.predict([make(i, j) for i, j in keys[start:start + CHUNK]], batch_size=args.score_batch,
                                     show_progress_bar=False, convert_to_numpy=True).astype(np.float32))
             np.save(part, sc[-1])
             log(f"{s}: {min(start + CHUNK, len(keys))}/{len(keys)}")
+        if sum(map(len, sc)) != len(keys):
+            log(f"{s}: chunks {args.chunks} done, other parts missing -> not saved")
+            continue
         d = dict(zip(keys, map(float, np.concatenate(sc))))
         for p in pools:
             np.save(paths[p], np.array([[d[(i, j)] for j in row] for i, row in enumerate(idx[p].tolist())],
