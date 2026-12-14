@@ -27,8 +27,8 @@ Given five reviews of the same product, retrieve the top-10 candidate products f
 bash run.sh            # set PY=/path/to/python if `python` is not the right interpreter
 ```
 
-`run.sh` runs the whole pipeline from the raw data to the final submission (`submissions/*_v9ens_dual.csv`,
-Kaggle Recall@10 0.826), about 20 hours on one 8 GB GPU. Steps (logs in `outputs/log_*.txt`):
+`run.sh` runs the whole pipeline from the raw data to the final submission (`submissions/*_v13ens_g1.0_t0.75_xlE3Bm_xlE3Bm_w0.7.csv`,
+Kaggle public Recall@10 0.8717), about 20 hours on one 8 GB GPU plus ~24 GPU-hours on a SageMaker L4 (24 GB) for the DeBERTa-v3-large re-ranker. Steps (logs in `outputs/log_*.txt`):
 
 1. Fine-tuned Contriever bi-encoder + BM25 hybrid retrieval; cached candidates (`train_biencoder.py`, `stage1.py`).
 2. Cross-encoder re-rankers: MiniLM-L12 list-wise, review-aware rev2, ELECTRA-base.
@@ -36,11 +36,14 @@ Kaggle Recall@10 0.826), about 20 hours on one 8 GB GPU. Steps (logs in `outputs
 4. v6: GCN product embeddings + time-aware candidate pool, cross-encoder scores, LambdaRank fusion; pseudo-labels for round 2.
 5. Round 2 (v7 pool): all encoders re-trained with pseudo-labels; extra re-ranker and per-review features; tuned LambdaRank.
 6. Round 3 (v8 pool), same pipeline with the round-2 pseudo-labels.
-7. Final ensemble of the round-2 and round-3 LambdaRank scores + dual softmax (`ens_rounds.py 0.5`).
+7. Round-3 ELECTRA-base re-rankers (meta and review-aware) as extra LambdaRank features (`ce_electra3`).
+8. DeBERTa-v3-large list-wise re-ranker trained on SageMaker (`aws_bigce.py --model meta`, bundle from `scripts/make_aws_bundle.py`).
+9. LambdaRank with these scores (250 and 150 rounds, z-score averaged by `avg_ltr.py`), round-2/round-3 average
+   (weight 0.7 on round 3) and test-scale dual softmax (gamma 1, tau 0.75; `ens_compete.py`).
 
 All random seeds are fixed (`common.SEED = 42`); GPU non-determinism can still move scores by a few 0.001.
 No LLM API is used. Only the provided dataset and generic pre-trained models (Contriever-msmarco,
-ms-marco cross-encoders) are used.
+ms-marco cross-encoders, microsoft/deberta-v3-large / -base; none fine-tuned on Amazon product data) are used.
 
 ## Experiment log
 
@@ -97,6 +100,11 @@ valA = held-out products without known reviews, valB = held-out products whose o
 | v8 + v9 LambdaRank score average over the union of pools (`ens_rounds.py 0.5`) | 0.7065* | 0.7845* | 0.8262 |
 | v10: round-3 models re-trained on all 20,000 training instances (+ pseudo-labels), test only (`--full`, `--test-only`, `--test-prefix`) | | | 0.8225 |
 | v8 + v10 LambdaRank score average (`ens_rounds.py 0.5 v10`) | | | 0.8257 |
+| round ensemble + test-scale dual softmax (`ens_compete.py 1 0.5`) | | | 0.8308 |
+| + round-3 ELECTRA-base re-rankers and DeBERTa-v3-large list-wise re-ranker (SageMaker) as LambdaRank features (`--more`, tag xlE3B), round 3 only | | | 0.8652 |
+| round ensemble of xlE3B, dual softmax tau 0.6 | | | 0.8698 |
+| xlE3Bm: z-score average of 250- and 150-round LambdaRank (`avg_ltr.py`), round-3 weight 0.7, tau 0.6 | | | 0.8702 |
+| same, tau 0.75 (final; tau 0.7 / 0.8 / 0.9: 0.8706 / 0.8714 / 0.8702) | | | **0.8717** |
 
 More LambdaRank variants (7/15/31 leaves, XE-NDCG, binary objective; `ltr_multi.py`) averaged over both rounds: 0.6935 CV mean, no gain over the two-member average (0.6943).
 
@@ -107,5 +115,8 @@ split-identification accuracy is 0.55. valA column = the original 5-review valA 
 
 Negative results: query-type (seen/unseen product) classifier + mixture ranking (`v8_type.py`; AUC 0.77, no gain, oracle type would give +8 points), sparse Sinkhorn instead of dual softmax (no change), encoder ensemble, re-ranking depth 100,
 category label propagation features, review-review encoder.
+Later negative results: review-aware DeBERTa-v3-large / -base re-rankers (query = 3 reviews, item = metadata + known
+reviews; `aws_bigce.py --model rev`) as extra features: CV within +-0.001; Sinkhorn at test scale (0.8627);
+removing training products from the candidates (0.4167: about half of the test products also occur in training).
 
 Run: `python src/run_bm25.py [--exclude-train]`

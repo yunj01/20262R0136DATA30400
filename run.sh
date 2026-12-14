@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproduces the final submission (submissions/*_v9ens_dual.csv, Kaggle 0.826) from the raw data.
+# Reproduces the final submission (submissions/*_v13ens_g1.0_t0.75_xlE3Bm_xlE3Bm_w0.7.csv, Kaggle public 0.87168).
 # Usage: bash run.sh            (expects data/ as described in data/README.md and a CUDA GPU with >= 8 GB)
 # Every step writes its logs to outputs/log_*.txt. Total time on one RTX-class 8 GB GPU: roughly 20 hours.
 set -euo pipefail
@@ -50,6 +50,22 @@ run v8_extra     v8_extra_ce.py --prefix v8
 run v8_lex       v8_lex.py --prefix v8 --encoder biencoder_val_st3
 run v8_ltr       v6_ltr.py --prefix v8 $LTR --name v9st3_dual         # Kaggle 0.822
 
-# ---- 6. final: average of the round-2 and round-3 LambdaRank scores over the union of pools ----
-run ens          ens_rounds.py 0.5                                    # -> submissions/*_v9ens_dual.csv (0.826)
-grep -a "VAL\|Saved" $O/log_ens.txt
+# ---- 6. round-3 ELECTRA-base re-rankers (meta / review-aware) ----
+E=cross-encoder/ms-marco-electra-base
+run rr_electra_st3    v7_train.py --model meta --pseudo $O/pseudo_v8.json --tag _st3 --base $E --name reranker_listwise_electra --batch-lists 1 --grad-accum 4
+run rr_revelectra_st3 v7_train.py --model rev --pseudo $O/pseudo_v8.json --tag _st3 --base $E --name reranker_rev2_electra --batch-lists 1 --grad-accum 4
+M=meta:reranker_listwise_electra_st3:v9_pairs_electra_meta,rev:reranker_rev2_electra_st3:v9_pairs_electra_rev
+for p in v7 v8; do run electra3_$p v8_extra_ce.py --prefix $p --out ce_electra3 --models $M; done
+
+# ---- 7. DeBERTa-v3-large list-wise re-ranker (SageMaker GPU, see notebooks/bda_bigce.ipynb) ----
+# python aws_bigce.py --model meta   -> outputs/big_meta_{v7,v8}_{valA,valB,valA3,test}.npy   (~24 GB GPU)
+
+# ---- 8. LambdaRank with the extra scores, two round counts averaged, round ensemble + dual softmax ----
+MORE="{p}_ce_electra3_{s},big_meta_{p}_{s}"
+for p in v7 v8; do
+  run ltrE3B_$p  v6_ltr.py --prefix $p $LTR --more "$MORE" --more-tag E3B
+  run ltrE3Bs_$p v6_ltr.py --prefix $p --extra-ce --lex --leaves 15 --feature-fraction 0.5 --rounds 150 --bag 5 --more "$MORE" --more-tag E3Bs
+done
+run avg          avg_ltr.py xlE3Bm xlE3B xlE3Bs
+ENS_W=0.7 ENS_TAGS=xlE3Bm,xlE3Bm run ens ens_compete.py 1 0.75    # -> submissions/*_v13ens_g1.0_t0.75_xlE3Bm_xlE3Bm_w0.7.csv
+grep -a "Saved" $O/log_ens.txt
