@@ -1,4 +1,4 @@
-"""Select one success and one failure case on valA (final xlMIX LambdaRank, round 3) for the report.
+"""Select one success and one failure case on valA (final xlMIXN ranker, round 3) for the report.
 Prints only product metadata and ranks; the review texts are looked up by hand (query id is printed)."""
 import sys
 import numpy as np
@@ -13,7 +13,7 @@ gold = np.array([id2idx[x["item_id"]] for x in va])
 known = {id2idx[x["item_id"]] for x in tr}
 cand, top = np.load(OUTPUT_DIR / "v8_valA_cand.npy"), np.load(OUTPUT_DIR / "v8_valA_top.npy")
 idx = np.take_along_axis(cand, top, 1)
-sc = np.load(OUTPUT_DIR / "v8xlMIX_ltr_oof_valA.npy")
+sc = np.load(OUTPUT_DIR / "v8xlMIXN_ltr_oof_valA.npy")
 order = np.argsort(-sc, 1)
 final_rank = np.full(len(va), 999)
 pool_rank = np.full(len(va), 999)

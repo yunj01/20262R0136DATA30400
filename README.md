@@ -27,8 +27,8 @@ Given five reviews of the same product, retrieve the top-10 candidate products f
 bash run.sh            # set PY=/path/to/python if `python` is not the right interpreter
 ```
 
-`run.sh` runs the whole pipeline from the raw data to the final submission (`submissions/*_v13ens_g1.0_t0.75_xlMIX_xlMIX_w0.7.csv`,
-Kaggle public Recall@10 0.8734), about 22 hours on one 8 GB GPU plus ~36 GPU-hours on a SageMaker L4 (24 GB) for the DeBERTa-v3-large re-ranker. Steps (logs in `outputs/log_*.txt`):
+`run.sh` runs the whole pipeline from the raw data to the final submission (`submissions/2022320317_final.csv`,
+Kaggle public Recall@10 0.8758), about 22 hours on one 8 GB GPU plus ~36 GPU-hours on a SageMaker L4 (24 GB) for the DeBERTa-v3-large re-ranker. Steps (logs in `outputs/log_*.txt`):
 
 1. Fine-tuned Contriever bi-encoder + BM25 hybrid retrieval; cached candidates (`train_biencoder.py`, `stage1.py`).
 2. Cross-encoder re-rankers: MiniLM-L12 list-wise, review-aware rev2, ELECTRA-base.
@@ -40,13 +40,26 @@ Kaggle public Recall@10 0.8734), about 22 hours on one 8 GB GPU plus ~36 GPU-hou
 8. DeBERTa-v3-large list-wise re-rankers trained on SageMaker: metadata (`aws_bigce.py --model meta`) and review-aware
    (`--model rev`; query = 3 reviews, item = metadata + known reviews). Test scoring can be split across machines with
    `--chunks a-b` (resumable part files); bundle from `scripts/make_aws_bundle.py`.
+   **Without a 24 GB GPU:** `precomputed/` holds our DeBERTa-v3-large scores (with the catalog indices they belong to,
+   18 MB). After step 6, run `python scripts/use_precomputed.py` to write `outputs/big_{meta,rev}_{v7,v8}_{split}.npy`
+   aligned to your pools (a candidate without a precomputed score gets the lowest score of its query); `run.sh` does
+   this automatically when the AWS files are missing.
 9. LambdaRank with these scores (250 and 150 rounds, z-score averaged by `avg_ltr.py`) for two feature sets
-   (without / with the review-aware DeBERTa score: xlE3Bm, xlE3BRm), averaged again (xlMIX), round-2/round-3 average
-   (weight 0.7 on round 3) and test-scale dual softmax (gamma 1, tau 0.75; `ens_compete.py`).
+   (without / with the review-aware DeBERTa score: xlE3Bm, xlE3BRm), and a list-wise MLP ranker on the same features
+   (`v6_ltr.py --mlp 20 --bag 5`: 2 hidden layers, softmax cross-entropy over the candidate list, 5 seeds; NxlE3B, NxlE3BR).
+10. Final fusion xlMIXN = z-score average of xlE3Bm, xlE3BRm, NxlE3B, NxlE3BR; round-2/round-3 average (weight 0.7 on
+   round 3) and test-scale dual softmax (gamma 1, tau 0.6; `ens_compete.py`) -> `submissions/2022320317_final.csv`.
 
 All random seeds are fixed (`common.SEED = 42`); GPU non-determinism can still move scores by a few 0.001.
 No LLM API is used. Only the provided dataset and generic pre-trained models (Contriever-msmarco,
 ms-marco cross-encoders, microsoft/deberta-v3-large / -base; none fine-tuned on Amazon product data) are used.
+
+| Checkpoint | Documented training data |
+|---|---|
+| facebook/contriever-msmarco | contrastive pre-training on Wikipedia + CCNet, fine-tuned on MS MARCO |
+| cross-encoder/ms-marco-MiniLM-L-12-v2 | MiniLM (Wikipedia + BookCorpus), fine-tuned on MS MARCO |
+| cross-encoder/ms-marco-electra-base | ELECTRA-base (Wikipedia + BookCorpus), fine-tuned on MS MARCO |
+| microsoft/deberta-v3-large, -base | general web/book text (replaced-token detection pre-training only) |
 
 ## Experiment log
 
@@ -57,10 +70,10 @@ Validation: 2,000 instances held out from `train_gold.json` (seed 42), Recall@10
 |---|---|---|---|
 | BM25, 5 reviews concatenated (k1=1.5, b=1.0) | 0.4370 | 0.5240 | 0.4605 |
 | BM25, each review searched separately, scores summed | 0.4000 | 0.4860 | |
-| Contriever (msmarco) zero-shot | 0.4165 | | |
+| Contriever (msmarco) zero-shot | 0.4165 | | 0.4290 |
 | Bi-encoder fine-tuned (CachedMNRL + BM25 hard negative, 2 ep) | 0.5885 | | |
-| + per-review truncation of the query (60 words/review) | 0.6035 | | |
-| Hybrid z(BM25)*0.2 + z(dense)*0.8 | 0.6405 | | |
+| + per-review truncation of the query (60 words/review) | 0.6035 | | 0.5895 |
+| Hybrid z(BM25)*0.2 + z(dense)*0.8 | 0.6405 | | 0.6421 |
 | + category match from label propagation (k-NN + store graph) | 0.6405 (no gain) | | |
 | + cross-encoder re-rank, ListNet (MiniLM-L6, top-50), fused with stage-1 | 0.6700 | | |
 | Bi-encoder v2 (stage-1 mined hard negatives) -> hybrid | 0.6365 | | |
@@ -111,6 +124,13 @@ valA = held-out products without known reviews, valB = held-out products whose o
 | xlE3BRm: + review-aware DeBERTa-v3-large re-ranker score (CV mean 0.7290 -> 0.7388 on round 3), tau 0.75 | | | 0.8710 |
 | xlMIX: z-score average of xlE3Bm and xlE3BRm, tau 0.75 (final; tau 0.65 / 0.85: 0.8727 / 0.8733) | | | **0.8734** |
 | xlMIX3: + round-4 ELECTRA re-rankers (pseudo-labels from xlE3Bm) | | | 0.8734 |
+| xlNMIX: list-wise MLP rankers only (NxlE3B + NxlE3BR; CV 0.7400 / valA 0.767 for E3BR), tau 0.75 | | | 0.8751 |
+| **xlMIXN: LambdaRank + MLP (xlE3Bm, xlE3BRm, NxlE3B, NxlE3BR), tau 0.6 (final, `2022320317_final.csv`; tau 0.75: 0.8757)** | | | **0.8758** |
+| xlMIXNT: + list-attention ranker (`--arch attn`, valA 0.783) | | | 0.8753 |
+| MLP/attention rankers also trained on test pseudo-label lists (`--pseudo-lists`), mixed with LambdaRank | | | 0.8754 |
+| same, pseudo-list rankers only (valA 0.775, best on validation) | | | 0.8732 |
+| greedy one-product-one-query claim after dual softmax (`hard_excl.py`) | | | 0.8755 / 0.8758 |
+| Class baselines re-submitted for the report: Contriever zero-shot / hybrid BM25 + fine-tuned dense | 0.4165 / 0.6405 | | 0.4290 / 0.6421 |
 
 More LambdaRank variants (7/15/31 leaves, XE-NDCG, binary objective; `ltr_multi.py`) averaged over both rounds: 0.6935 CV mean, no gain over the two-member average (0.6943).
 

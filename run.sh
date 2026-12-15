@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproduces the final submission (submissions/*_v13ens_g1.0_t0.75_xlMIX_xlMIX_w0.7.csv, Kaggle public 0.87340).
+# Reproduces the final submission (submissions/2022320317_final.csv, Kaggle public 0.87581).
 # Usage: bash run.sh            (expects data/ as described in data/README.md and a CUDA GPU with >= 8 GB)
 # Every step writes its logs to outputs/log_*.txt. Total time on one RTX-class 8 GB GPU: roughly 20 hours.
 set -euo pipefail
@@ -62,6 +62,8 @@ for p in v7 v8; do run electra3_$p v8_extra_ce.py --prefix $p --out ce_electra3 
 # python aws_bigce.py --model rev    -> outputs/big_rev_{v7,v8}_{valA,valB,valA3,test}.npy
 #   test scoring split across machines: --splits test --chunks 0-4 (one GPU), --chunks 5-10 (another), then rerun
 #   with --splits test once all part files are in outputs/ to assemble them
+# Without a 24 GB GPU, use our precomputed DeBERTa scores (precomputed/*.npz, aligned to the current pools):
+[ -f $O/big_rev_v8_test.npy ] || "$PY" ../scripts/use_precomputed.py
 
 # ---- 8. LambdaRank with the extra scores, two round counts averaged, round ensemble + dual softmax ----
 MORE="{p}_ce_electra3_{s},big_meta_{p}_{s}"
@@ -76,6 +78,16 @@ for p in v7 v8; do
   run ltrE3BRs_$p v6_ltr.py --prefix $p --extra-ce --lex --leaves 15 --feature-fraction 0.5 --rounds 150 --bag 5 --more "$MORE" --more-tag E3BRs
 done
 run avgR         avg_ltr.py xlE3BRm xlE3BR xlE3BRs
-run mix          avg_ltr.py xlMIX xlE3Bm xlE3BRm
-ENS_W=0.7 ENS_TAGS=xlMIX,xlMIX run ens ens_compete.py 1 0.75    # -> submissions/*_v13ens_g1.0_t0.75_xlMIX_xlMIX_w0.7.csv
+run mix          avg_ltr.py xlMIX xlE3Bm xlE3BRm                    # Kaggle 0.8734 (tau 0.75)
+
+# ---- 9. list-wise MLP ranker on the same features (softmax cross-entropy, 5 seeds), averaged with LambdaRank ----
+for M in "{p}_ce_electra3_{s},big_meta_{p}_{s}:E3B" "{p}_ce_electra3_{s},big_meta_{p}_{s},big_rev_{p}_{s}:E3BR"; do
+  for p in v7 v8; do
+    run mlp${M##*:}_$p v6_ltr.py --prefix $p --extra-ce --lex --bag 5 --mlp 20 --more "${M%:*}" --more-tag ${M##*:}
+  done
+done
+run mixN         avg_ltr.py xlMIXN xlE3Bm xlE3BRm NxlE3B NxlE3BR
+
+# ---- 10. round ensemble (weight 0.7 on round 3) + test-scale dual softmax -> final submission ----
+ENS_W=0.7 ENS_TAGS=xlMIXN,xlMIXN ENS_NAME=final run ens ens_compete.py 1 0.6   # -> submissions/2022320317_final.csv (0.8758)
 grep -a "Saved" $O/log_ens.txt
