@@ -14,6 +14,7 @@
 \subtitle{Multi-stage retrieval, learned score fusion and self-training for review-to-product matching}
 \author{Yunje Lee}
 \affiliation{\institution{Korea University, DATA304 Big Data Analysis (Fall 2026)}\country{Student ID 2022320317}}
+\authorsaddresses{}
 
 \begin{abstract}
 We match a set of five reviews to the product they describe in a catalog of 50,000 products, evaluated by
@@ -157,11 +158,11 @@ share of reviews that mention the store name. Per-query normalisation removes sc
 between three-review validation queries and five-review test queries. For the same reason, features whose value grows
 with the number of known reviews are excluded: a seen product has two known reviews in valB but five in the test set.
 
-\paragraph{LambdaRank.} LightGBM \cite{lightgbm} with the LambdaRank objective \cite{lambdarank} (15 leaves, feature
+\paragraph{LambdaRank} LightGBM \cite{lightgbm} with the LambdaRank objective \cite{lambdarank} (15 leaves, feature
 fraction 0.5, five bagged seeds). We train two feature sets, without and with the review-aware DeBERTa-v3-large score,
 each with 250 and 150 boosting rounds.
 
-\paragraph{List-wise MLP.} The same features, filled and standardised, feed a small network (two hidden layers of 128
+\paragraph{List-wise MLP} The same features, filled and standardised, feed a small network (two hidden layers of 128
 and 64 units, ReLU, dropout 0.2) that outputs one score per candidate. It is trained with the ListNet loss
 \cite{listnet}, i.e.\ softmax cross-entropy over the candidate list of a query with the gold product as target (AdamW,
 learning rate $10^{-3}$, 20 epochs, five seeds). Gradient-boosted trees split on thresholds, while the MLP learns smooth
@@ -174,9 +175,9 @@ compute it for the round-2 and round-3 pools and average the two rounds over the
 \subsection{Test-scale competition between queries}
 Each test instance has exactly one correct product, and in practice a product is rarely the answer to more than one
 instance. A product that is an excellent match for one query is therefore less likely to be the answer to another.
-We use a dual softmax over queries and products \cite{dsl}:
-$s'_{qi} = \log\mathrm{softmax}_i(s_{qi}/\tau) + \gamma\,\log\mathrm{softmax}_q(s_{qi}/\tau)$.
-The second term lowers a candidate that some other query claims more strongly. On validation, with 2,000 queries,
+We use a dual softmax over queries and products \cite{dsl},
+\[ s'_{qi} = \log\mathrm{softmax}_i(s_{qi}/\tau) + \gamma\,\log\mathrm{softmax}_q(s_{qi}/\tau), \]
+where $i$ runs over the candidates of query $q$ and $q$ over all test queries that have $i$ as a candidate. The second term lowers a candidate that some other query claims more strongly. On validation, with 2,000 queries,
 $\tau{=}2$ was best, but the test set has ten times more queries and the column softmax is much sharper there, so a
 validation-tuned $\tau$ is too weak. We selected $\gamma{=}1$, $\tau{=}0.6$ with a small leaderboard sweep
 (Table~\ref{tab:tau}); the whole range $0.6 \le \tau \le 0.85$ lies within the leaderboard noise.
@@ -217,12 +218,12 @@ instance.
 \small
 \begin{tabular}{@{}lll@{}}
 \toprule
-Checkpoint & Pre-training & Task fine-tuning \\
+Checkpoint & Pre-training data & Fine-tuning data \\
 \midrule
-facebook/contriever-msmarco & contrastive, Wikipedia + CCNet \cite{contriever} & MS MARCO passage ranking \\
-cross-encoder/ms-marco-MiniLM-L-12-v2 & MiniLM distillation, Wikipedia + BookCorpus \cite{minilm} & MS MARCO passage ranking \\
-cross-encoder/ms-marco-electra-base & ELECTRA, Wikipedia + BookCorpus \cite{electra} & MS MARCO passage ranking \\
-microsoft/deberta-v3-large & replaced-token detection, general web and book text \cite{debertav3} & none \\
+facebook/contriever-msmarco & Wikipedia + CCNet \cite{contriever} & MS MARCO \\
+cross-encoder/ms-marco-MiniLM-L-12-v2 & Wikipedia + BookCorpus \cite{minilm} & MS MARCO \\
+cross-encoder/ms-marco-electra-base & Wikipedia + BookCorpus \cite{electra} & MS MARCO \\
+microsoft/deberta-v3-large & general web and book text \cite{debertav3} & none \\
 \bottomrule
 \end{tabular}
 \end{table}
