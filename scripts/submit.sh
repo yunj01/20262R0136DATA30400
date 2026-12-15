@@ -8,7 +8,7 @@ NAME=$1; TAG=$2; TAU=$3; MSG=$4
 PY=${PY:-../../.venv_p4/Scripts/python.exe}
 K=${KAGGLE:-C:/Users/tuni1/miniconda3/Scripts/kaggle.exe}
 F=../submissions/2022320317_$NAME.csv
-ENS_W=0.7 ENS_TAGS=$TAG,$TAG ENS_NAME=$NAME PYTHONIOENCODING=utf-8 $PY ens_compete.py 1 $TAU > /dev/null
+[ -n "$PREBUILT" ] || ENS_W=0.7 ENS_TAGS=$TAG,$TAG ENS_NAME=$NAME PYTHONIOENCODING=utf-8 $PY ens_compete.py 1 $TAU > /dev/null
 [ "$(wc -l < $F)" -eq 19859 ] || { echo "bad file $F"; exit 1; }
 $K competitions submit -c big-data-analysis-final-project-1 -f $F -m "$MSG" 2>&1 | grep -a Success
 until $K competitions submissions -c big-data-analysis-final-project-1 --csv 2>/dev/null | grep -a "^2022320317_$NAME.csv" | head -1 | grep -qE "COMPLETE|ERROR"; do sleep 15; done

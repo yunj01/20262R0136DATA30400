@@ -19,6 +19,7 @@ The original valA (5-review queries, 5 known reviews, like test) is scored out-o
 import argparse
 
 import lightgbm as lgb
+import json
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold, cross_val_score
@@ -162,25 +163,26 @@ def fit_mlp(X, y):
     keep = y.any(1)
     X, y = np.nan_to_num(X[keep]), y[keep]
     mu, sd = X.reshape(-1, X.shape[-1]).mean(0), X.reshape(-1, X.shape[-1]).std(0) + 1e-6
-    Xt = torch.tensor((X - mu) / sd, dtype=torch.float32)
-    yt = torch.tensor(y.argmax(1))
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    Xt = torch.tensor((X - mu) / sd, dtype=torch.float32, device=dev)
+    yt = torch.tensor(y.argmax(1), device=dev)
     models = []
     for b in range(N_BAG):
         torch.manual_seed(SEED + b)
         net = (ListAttn(X.shape[-1]) if MLP_ARCH == "attn" else
                torch.nn.Sequential(torch.nn.Linear(X.shape[-1], 128), torch.nn.ReLU(), torch.nn.Dropout(0.2),
-                                   torch.nn.Linear(128, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1)))
+                                   torch.nn.Linear(128, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1))).to(dev)
         opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-3)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, MLP_EPOCHS)
         for _ in range(MLP_EPOCHS):
             net.train()
-            for i in torch.randperm(len(Xt)).split(128):
+            for i in torch.randperm(len(Xt), device=dev).split(128):
                 loss = torch.nn.functional.cross_entropy(net(Xt[i]).squeeze(-1), yt[i])
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
             sched.step()
-        models.append((net.eval(), mu, sd))
+        models.append((net.eval().cpu(), mu, sd))
     return models
 
 
@@ -199,6 +201,10 @@ def main():
     parser.add_argument("--bag", type=int, default=1, help="number of seeds averaged")
     parser.add_argument("--cv-only", action="store_true")
     parser.add_argument("--mlp", type=int, default=0, help="train a list-wise MLP ranker for this many epochs instead")
+    parser.add_argument("--pseudo-lists", default=None,
+                        help="also train on confident test queries (pseudo-label json in outputs/), e.g. pseudo_ltr_p0.9")
+    parser.add_argument("--pseudo-exclude", default="pseudo_v8",
+                        help="pseudo-labels the re-rankers were trained on (their scores are inflated): not used")
     parser.add_argument("--arch", default="mlp", choices=["mlp", "attn"], help="mlp: per-candidate; attn: candidates attend to each other")
     parser.add_argument("--prefix", default="v6")
     parser.add_argument("--extra-ce", action="store_true")
@@ -230,7 +236,7 @@ def main():
                 FEATURES.extend(f"{k}_{t.format(p='', s='').strip('_')}_{c}" for k in ("z", "rank"))
     if args.mlp:
         MLP, MLP_EPOCHS, MLP_ARCH = True, args.mlp, args.arch
-    tag = ({"mlp": "N", "attn": "T"}[args.arch] if args.mlp else "") + ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "") + (args.more_tag if MORE else "")
+    tag = ({"mlp": "N", "attn": "T"}[args.arch] if args.mlp else "") + ("P" if args.pseudo_lists else "") + ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "") + (args.more_tag if MORE else "")
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)
@@ -259,11 +265,24 @@ def main():
                           np.r_[np.zeros(len(va)), np.ones(len(va))], cv=5).mean()
     print(f"[CHECK] split-identification accuracy from query-level features: {acc:.3f} (0.5 = indistinguishable)")
 
+    mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
+    dT = {id2idx[x["item_id"]]: days(x) for x in train}
+    test_built = None
+    Xp, Yp = np.zeros((0,) + D["valB"][1].shape[1:], np.float32), np.zeros((0, D["valB"][1].shape[1]), np.float32)
+    if args.pseudo_lists:  # confident test queries as extra training lists (5-review queries, like test)
+        test_built = build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
+        lab = {d["query_id"]: id2idx[d["item_id"]] for d in json.load(open(OUTPUT_DIR / f"{args.pseudo_lists}.json", encoding="utf-8"))}
+        excl = {d["query_id"] for d in json.load(open(OUTPUT_DIR / f"{args.pseudo_exclude}.json", encoding="utf-8"))}
+        rows = [i for i, x in enumerate(test) if x["query_id"] in lab and x["query_id"] not in excl]
+        Xp = test_built[1][rows]
+        Yp = (test_built[0][rows] == np.array([lab[test[i]["query_id"]] for i in rows])[:, None]).astype(np.float32)
+        print(f"[INFO] {len(rows)} pseudo-labelled test lists added to every training fold", flush=True)
+
     n = len(va)
     oof = {s: np.zeros(D[s][0].shape, np.float32) for s in D}
     for tri, tei in GroupKFold(5).split(np.arange(n), groups=np.arange(n)):
-        m = fit(np.concatenate([D["valA3"][1][tri], D["valB"][1][tri]]),
-                np.concatenate([Y["valA3"][tri], Y["valB"][tri]]), args.rounds)
+        m = fit(np.concatenate([D["valA3"][1][tri], D["valB"][1][tri], Xp]),
+                np.concatenate([Y["valA3"][tri], Y["valB"][tri], Yp]), args.rounds)
         for s in D:
             oof[s][tei] = predict(m, D[s][1][tei])
     for s in D:
@@ -276,15 +295,14 @@ def main():
     if args.cv_only:
         return
 
-    m = fit(np.concatenate([D["valA3"][1], D["valB"][1]]), np.concatenate([Y["valA3"], Y["valB"]]), args.rounds)
+    m = fit(np.concatenate([D["valA3"][1], D["valB"][1], Xp]), np.concatenate([Y["valA3"], Y["valB"], Yp]), args.rounds)
     if not MLP:
         imp = sorted(zip(m[0].feature_importance("gain"), FEATURES), reverse=True)
         print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
-    mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
-    dT = {id2idx[x["item_id"]]: days(x) for x in train}
     if args.test_prefix:
         PREFIX = args.test_prefix
-    idx, Xt = build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
+        test_built = None
+    idx, Xt = test_built or build("test", mT, [review_meta(x) for x in test], [days(x) for x in test], dT)
     pt = predict(m, Xt)
     np.save(OUTPUT_DIR / f"{PREFIX}{tag}_ltr_test.npy", pt)
     sc = dual_softmax(idx, zscore(pt), 1.0, 2.0)
