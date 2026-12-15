@@ -5,6 +5,7 @@ data/*
 # Generated artifacts
 outputs/
 submissions/*.csv
+submissions/archive/
 models/
 *.pt
 *.npy

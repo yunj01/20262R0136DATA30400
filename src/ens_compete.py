@@ -37,7 +37,7 @@ if __name__ == "__main__":
             g = float(sys.argv[1])
             top = top10(It, St, g, t)
         print("Saved", write_submission([x["query_id"] for x in E.test], [[E.ids[j] for j in r] for r in top],
-                                        name=f"v13ens_g{g}_t{t:g}{SUFFIX}"))
+                                        name=os.environ.get("ENS_NAME") or f"v13ens_g{g}_t{t:g}{SUFFIX}"))
     else:
         for g, t in [(0, 1), (1, 2), (1, 1), (2, 2), (1, 0.5), (2, 1), (3, 2), (0.5, 2)]:
             r = {s: recall10(I, dual_softmax(I, S, g, t) if g > 0 else S, E.gold) for s, (I, S) in VAL.items()}

@@ -27,6 +27,9 @@ def main():
     parser.add_argument("--tag", default="_st2")
     parser.add_argument("--base", default=L12, help="e.g. cross-encoder/ms-marco-electra-base")
     parser.add_argument("--name", default=None, help="model name prefix (default: reranker_listwise_L12 / reranker_rev2_L12)")
+    parser.add_argument("--bf16", action="store_true", help="bf16 instead of fp16 (DeBERTa-v3 overflows in fp16)")
+    parser.add_argument("--grad-ckpt", action="store_true", help="gradient checkpointing (larger backbones on 8 GB)")
+    parser.add_argument("--mini-batch", type=int, default=32, help="pairs per forward pass in the cached list-wise loss")
     parser.add_argument("--full", action="store_true",
                         help="final model: also train on the 2,000 validation instances (negatives from the v8 pool)")
     args = parser.parse_args()
@@ -53,7 +56,7 @@ def main():
                                    build_rev_dataset(extra, extra_cand, catalog, known, seed=1)]).shuffle(seed=42)
         out = ROOT / "models" / f"{args.name or 'reranker_rev2_L12'}{args.tag}"
     train_reranker(ds, out, loss_name="listwise", epochs=1, base=args.base, batch_lists=args.batch_lists,
-                   grad_accum=args.grad_accum)
+                   grad_accum=args.grad_accum, bf16=args.bf16, grad_ckpt=args.grad_ckpt, mini_batch=args.mini_batch)
     print(f"Saved {out}")
 
 

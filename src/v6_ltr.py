@@ -114,6 +114,8 @@ PARAMS = dict(objective="lambdarank", metric="ndcg", ndcg_eval_at=[10], learning
 
 def fit(X, y, n_rounds):
     """Bag of LambdaRank models (one per seed); predict() averages their scores."""
+    if MLP:
+        return fit_mlp(X, y)
     n, k, d = X.shape
     keep = y.any(1)  # queries without the gold in the pool carry no ranking signal
     ds = lgb.Dataset(X[keep].reshape(-1, d), y[keep].reshape(-1), group=[k] * int(keep.sum()),
@@ -124,7 +126,69 @@ def fit(X, y, n_rounds):
 def predict(ms, X):
     if not isinstance(ms, list):
         ms = [ms]
+    if MLP:
+        return predict_mlp(ms, X)
     return np.mean([m.predict(X.reshape(-1, X.shape[-1])) for m in ms], 0).reshape(X.shape[:2])
+
+
+MLP = False
+MLP_EPOCHS = 30
+
+
+MLP_ARCH = "mlp"
+
+
+def ListAttn(d, h=64):
+    """Candidates of one query attend to each other (2 transformer layers, no positional encoding)."""
+    import torch
+
+    class Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inp = torch.nn.Sequential(torch.nn.Linear(d, h), torch.nn.ReLU())
+            layer = torch.nn.TransformerEncoderLayer(h, 4, 2 * h, dropout=0.1, batch_first=True)
+            self.enc = torch.nn.TransformerEncoder(layer, 2)
+            self.out = torch.nn.Linear(h, 1)
+
+        def forward(self, x):
+            return self.out(self.enc(self.inp(x)))
+    return Net()
+
+
+def fit_mlp(X, y):
+    """List-wise MLP ranker on the same features (alternative to LambdaRank, for ensembling).
+    Features: nan -> 0 plus standardisation; loss: softmax cross-entropy over each query's pool (ListNet)."""
+    import torch
+    keep = y.any(1)
+    X, y = np.nan_to_num(X[keep]), y[keep]
+    mu, sd = X.reshape(-1, X.shape[-1]).mean(0), X.reshape(-1, X.shape[-1]).std(0) + 1e-6
+    Xt = torch.tensor((X - mu) / sd, dtype=torch.float32)
+    yt = torch.tensor(y.argmax(1))
+    models = []
+    for b in range(N_BAG):
+        torch.manual_seed(SEED + b)
+        net = (ListAttn(X.shape[-1]) if MLP_ARCH == "attn" else
+               torch.nn.Sequential(torch.nn.Linear(X.shape[-1], 128), torch.nn.ReLU(), torch.nn.Dropout(0.2),
+                                   torch.nn.Linear(128, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1)))
+        opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-3)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, MLP_EPOCHS)
+        for _ in range(MLP_EPOCHS):
+            net.train()
+            for i in torch.randperm(len(Xt)).split(128):
+                loss = torch.nn.functional.cross_entropy(net(Xt[i]).squeeze(-1), yt[i])
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+            sched.step()
+        models.append((net.eval(), mu, sd))
+    return models
+
+
+def predict_mlp(ms, X):
+    import torch
+    with torch.no_grad():
+        return np.mean([net(torch.tensor((np.nan_to_num(X) - mu) / sd, dtype=torch.float32)).squeeze(-1).numpy()
+                        for net, mu, sd in ms], 0)
 
 
 def main():
@@ -134,6 +198,8 @@ def main():
     parser.add_argument("--feature-fraction", type=float, default=0.8)
     parser.add_argument("--bag", type=int, default=1, help="number of seeds averaged")
     parser.add_argument("--cv-only", action="store_true")
+    parser.add_argument("--mlp", type=int, default=0, help="train a list-wise MLP ranker for this many epochs instead")
+    parser.add_argument("--arch", default="mlp", choices=["mlp", "attn"], help="mlp: per-candidate; attn: candidates attend to each other")
     parser.add_argument("--prefix", default="v6")
     parser.add_argument("--extra-ce", action="store_true")
     parser.add_argument("--lex", action="store_true")
@@ -143,7 +209,7 @@ def main():
     parser.add_argument("--name", default=None)
     parser.add_argument("--test-prefix", default=None, help="test features from the final (full-data) models")
     args = parser.parse_args()
-    global PREFIX, EXTRA_CE, LEX, REVCE, N_BAG
+    global PREFIX, EXTRA_CE, LEX, REVCE, N_BAG, MLP, MLP_EPOCHS, MLP_ARCH
     PREFIX = args.prefix
     PARAMS.update(num_leaves=args.leaves, feature_fraction=args.feature_fraction)
     N_BAG = args.bag
@@ -162,7 +228,9 @@ def main():
             sample = np.load(OUTPUT_DIR / (t.format(p=PREFIX, s="valA") + ".npy"))
             for c in range(1 if sample.ndim == 2 else sample.shape[-1]):
                 FEATURES.extend(f"{k}_{t.format(p='', s='').strip('_')}_{c}" for k in ("z", "rank"))
-    tag = ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "") + (args.more_tag if MORE else "")
+    if args.mlp:
+        MLP, MLP_EPOCHS, MLP_ARCH = True, args.mlp, args.arch
+    tag = ({"mlp": "N", "attn": "T"}[args.arch] if args.mlp else "") + ("x" if EXTRA_CE else "") + ("l" if LEX else "") + ("r" if REVCE else "") + (args.more_tag if MORE else "")
     set_seed()
     catalog, train, test = load_data()
     tr, va = split_train_val(train)
@@ -209,8 +277,9 @@ def main():
         return
 
     m = fit(np.concatenate([D["valA3"][1], D["valB"][1]]), np.concatenate([Y["valA3"], Y["valB"]]), args.rounds)
-    imp = sorted(zip(m[0].feature_importance("gain"), FEATURES), reverse=True)
-    print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
+    if not MLP:
+        imp = sorted(zip(m[0].feature_importance("gain"), FEATURES), reverse=True)
+        print("[INFO] feature gain:", [(f, int(g)) for g, f in imp])
     mT = {id2idx[x["item_id"]]: review_meta(x) for x in train}
     dT = {id2idx[x["item_id"]]: days(x) for x in train}
     if args.test_prefix:
