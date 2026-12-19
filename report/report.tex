@@ -216,10 +216,11 @@ and no LLM API is used anywhere in the pipeline.
 
 \section{Experiments}
 \label{sec:results}
-Table~\ref{tab:main} lists the main steps of the project in the order in which they were made. The validation column
-is Recall@10 on our held-out split (valA, or the cross-validated mean of valA3 and valB where marked); the Kaggle
-column is the public leaderboard. The three techniques required by the project guideline are in the first and third
-blocks: BM25, dense retrieval and fine-tuning with learning to rank.
+Table~\ref{tab:main} lists the main steps of the project in four blocks, in the order in which they were made. The
+validation column is Recall@10 on valA, or the cross-validated mean of valA3 and valB where marked (valA has only unseen products, so the
+seen-product steps of block 2 lower it while they raise the Kaggle score); the Kaggle column is the public leaderboard. The three techniques
+required by the project guideline are in blocks 1 and 3: BM25, dense retrieval and fine-tuning with learning to rank.
+Further variants are compared in Tables~\ref{tab:fusion}--\ref{tab:neg}.
 
 \begin{table}[t]
 \caption{Main results (Recall@10). $^\dagger$5-fold cross-validated mean of valA3 and valB (Section~\ref{sec:data}).}
@@ -227,35 +228,31 @@ blocks: BM25, dense retrieval and fine-tuning with learning to rank.
 \small
 \begin{tabular}{@{}lcc@{}}
 \toprule
-Method & Val & Kaggle \\
+Method (each row adds to the previous one in its block) & Val & Kaggle \\
 \midrule
-\multicolumn{3}{@{}l}{\emph{Lexical and dense retrieval}}\\
-BM25 on metadata, five reviews concatenated & 0.4370 & 0.4605 \\
-Contriever-msmarco, zero-shot dense retrieval & 0.4165 & 0.4290 \\
-Contriever fine-tuned (MNRL + BM25 hard negative, per-review truncation) & 0.6035 & 0.5895 \\
-Hybrid BM25 + fine-tuned dense & 0.6405 & 0.6421 \\
+\multicolumn{3}{@{}l}{\emph{1. Retrieval}}\\
+BM25 & 0.4370 & 0.4605 \\
+Dense retrieval, zero-shot (Contriever) & 0.4165 & 0.4290 \\
+Dense retrieval, fine-tuned & 0.6035 & 0.5895 \\
+Hybrid: BM25 + fine-tuned dense & 0.6405 & 0.6421 \\
 \midrule
-\multicolumn{3}{@{}l}{\emph{Re-ranking and seen products}}\\
-+ MiniLM-L12 and ELECTRA cross-encoders (ListNet), dual softmax & 0.7035 & 0.7195 \\
-BM25 over metadata with known reviews appended (document expansion) & -- & 0.5538 \\
-Stage 1 with known-review bonus + MiniLM-L12 + dual softmax & 0.6360 & 0.7478 \\
-+ review-aware cross-encoder (fixed two known reviews) & 0.6345 & 0.7589 \\
-Stage 1 with GCN product vectors and hubness correction (v4) & 0.6425 & 0.7484 \\
-v4 + date and rating agreement with known reviews & 0.6130 & 0.7967 \\
+\multicolumn{3}{@{}l}{\emph{2. Re-ranking and seen products}}\\
++ cross-encoders (MiniLM, ELECTRA) and dual softmax & 0.7035 & 0.7195 \\
++ known-review bonus in stage 1 & 0.6360 & 0.7478 \\
++ review-aware cross-encoder & 0.6345 & 0.7589 \\
++ review date and rating features & 0.6130 & 0.7967 \\
 \midrule
-\multicolumn{3}{@{}l}{\emph{Learning to rank and self-training}}\\
-Time-aware pool + LambdaRank fusion (v6) & 0.7113$^\dagger$ & 0.8000 \\
-Self-training round 2 (v7) & 0.7138$^\dagger$ & 0.8027 \\
-+ three more re-rankers and per-review matching features (v8) & 0.7240$^\dagger$ & 0.8095 \\
-Tuned LambdaRank (15 leaves, feature fraction 0.5, five seeds) & -- & 0.8244 \\
-Self-training round 3 + round ensemble & -- & 0.8262 \\
-+ test-scale dual softmax ($\tau{=}0.5$) & -- & 0.8308 \\
+\multicolumn{3}{@{}l}{\emph{3. Learning to rank and self-training}}\\
+LambdaRank fusion & 0.7113$^\dagger$ & 0.8000 \\
++ self-training (round 2) & 0.7138$^\dagger$ & 0.8027 \\
++ more features, tuned LambdaRank & -- & 0.8244 \\
++ self-training (round 3), round ensemble & -- & 0.8262 \\
++ test-scale dual softmax & -- & 0.8308 \\
 \midrule
-\multicolumn{3}{@{}l}{\emph{Larger re-rankers and fusion models}}\\
-+ round-3 ELECTRA and DeBERTa-v3-large metadata re-rankers as features & 0.7290$^\dagger$ & 0.8652 \\
-Round ensemble, two LambdaRank sizes averaged, $\tau{=}0.75$ & -- & 0.8717 \\
-Average with the review-aware DeBERTa-v3-large feature set & -- & 0.8734 \\
-\textbf{+ list-wise MLP rankers (final), $\tau{=}0.6$} & -- & \textbf{0.8758} \\
+\multicolumn{3}{@{}l}{\emph{4. Larger models}}\\
++ DeBERTa-v3-large re-ranker & 0.7290$^\dagger$ & 0.8717 \\
++ review-aware DeBERTa-v3-large & -- & 0.8734 \\
+\textbf{+ MLP ranker (final)} & -- & \textbf{0.8758} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -288,23 +285,25 @@ in which the candidates of one query attend to each other, so that a candidate's
 It had the best valA score of all fusion models (0.783), but adding it to the ensemble did not change the public score.
 
 \begin{table}[t]
-\caption{Fusion models on the round-3 features (CV mean of valA3/valB, out-of-fold valA, and Kaggle public score of the
-round ensemble with dual softmax). E3B: metadata cross-encoders; E3BR: E3B + review-aware DeBERTa-v3-large.}
+\caption{Fusion models on the round-3 features. ``Meta'': features of the metadata cross-encoders; ``all'': plus the
+review-aware DeBERTa-v3-large score. CV: 5-fold mean of valA3/valB; Kaggle: round ensemble with dual softmax at the best
+tested $\tau$. $^\ast$Single model on ``all''.}
 \label{tab:fusion}
 \small
 \begin{tabular}{@{}lccc@{}}
 \toprule
-Fusion & CV & valA & Kaggle \\
+Fusion model & CV & valA & Kaggle \\
 \midrule
-LambdaRank, E3B (250/150 rounds averaged), $\tau{=}0.75$ & 0.7290 & 0.7655 & 0.8717 \\
-LambdaRank, E3BR, $\tau{=}0.75$ & 0.7388 & 0.7635 & 0.8710 \\
-LambdaRank, E3B + E3BR averaged, $\tau{=}0.75$ & -- & -- & 0.8734 \\
-List-wise MLP, E3B + E3BR averaged, $\tau{=}0.75$ & 0.7400 (E3BR) & 0.7670 (E3BR) & 0.8751 \\
-\textbf{LambdaRank + MLP (final)}, $\tau{=}0.6$ / $0.75$ & -- & -- & \textbf{0.8758} / 0.8757 \\
-\quad + list-attention ranker, $\tau{=}0.6$ & 0.7378 & 0.7830 & 0.8753 \\
-\quad MLP and attention also trained on test pseudo-label lists, $\tau{=}0.6$ & 0.7392 & 0.7700 & 0.8754 \\
-\quad greedy one-product-one-query assignment after dual softmax & -- & -- & 0.8755 / 0.8758 \\
-\bottomrule
+LambdaRank, meta & 0.7290 & 0.7655 & 0.8717 \\
+LambdaRank, all & 0.7388 & 0.7635 & 0.8710 \\
+LambdaRank, meta and all averaged & -- & -- & 0.8734 \\
+MLP, meta and all averaged & 0.7400$^\ast$ & 0.7670$^\ast$ & 0.8751 \\
+\textbf{LambdaRank + MLP (final)} & -- & -- & \textbf{0.8758} \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Not kept}}\\
+Final + list-attention ranker & 0.7378 & 0.7830 & 0.8753 \\
+Final, rankers also trained on test pseudo-labels & 0.7392 & 0.7700 & 0.8754 \\
+Final + one-product-one-query assignment & -- & -- & 0.8758 \\
 \end{tabular}
 \end{table}
 
@@ -316,8 +315,8 @@ List-wise MLP, E3B + E3BR averaged, $\tau{=}0.75$ & 0.7400 (E3BR) & 0.7670 (E3BR
 \toprule
 $\tau$ & 0.5 & 0.6 & 0.65 & 0.7 & 0.75 & 0.8 & 0.85 & 0.9 \\
 \midrule
-LambdaRank E3B & 0.8693 & 0.8702 & -- & 0.8706 & 0.8717 & 0.8714 & -- & 0.8702 \\
-LambdaRank E3B + E3BR & -- & -- & 0.8727 & -- & 0.8734 & -- & 0.8733 & -- \\
+LambdaRank, meta & 0.8693 & 0.8702 & -- & 0.8706 & 0.8717 & 0.8714 & -- & 0.8702 \\
+LambdaRank, averaged & -- & -- & 0.8727 & -- & 0.8734 & -- & 0.8733 & -- \\
 LambdaRank + MLP (final) & -- & \textbf{0.8758} & -- & -- & 0.8757 & -- & -- & -- \\
 \bottomrule
 \end{tabular}
