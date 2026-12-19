@@ -208,26 +208,11 @@ training plus pseudo-labelled instances and the whole pipeline is re-run. The ps
 vocabulary and product mix of the test queries, and the precision threshold keeps the label noise near 15\%.
 
 \paragraph{Pre-trained checkpoints.} The project rules allow public pre-trained models only if their documented training
-data contains no Amazon product data. Table~\ref{tab:models} lists the checkpoints we used and their documented
-training data. MS MARCO consists of Bing queries and web passages \cite{msmarco}; we use only models trained on it, not
-the dataset itself. No LLM API was called at any point, and no review text left the local machine or our SageMaker
-instance.
-
-\begin{table}[t]
-\caption{Pre-trained checkpoints and their documented training data.}
-\label{tab:models}
-\small
-\begin{tabular}{@{}lll@{}}
-\toprule
-Checkpoint & Pre-training data & Fine-tuning data \\
-\midrule
-facebook/contriever-msmarco & Wikipedia + CCNet \cite{contriever} & MS MARCO \\
-cross-encoder/ms-marco-MiniLM-L-12-v2 & Wikipedia + BookCorpus \cite{minilm} & MS MARCO \\
-cross-encoder/ms-marco-electra-base & Wikipedia + BookCorpus \cite{electra} & MS MARCO \\
-microsoft/deberta-v3-large & general web and book text \cite{debertav3} & none \\
-\bottomrule
-\end{tabular}
-\end{table}
+data contains no Amazon product data. Contriever-msmarco \cite{contriever} was pre-trained on Wikipedia and CCNet, the
+MiniLM-L12 and ELECTRA cross-encoders on Wikipedia and BookCorpus \cite{minilm,electra}, all three then fine-tuned on
+MS MARCO, which consists of Bing queries and web passages \cite{msmarco}; DeBERTa-v3-large \cite{debertav3} is a
+general-purpose pre-trained model without task fine-tuning. We use these checkpoints but not the MS MARCO data itself,
+and no LLM API is used anywhere in the pipeline.
 
 \section{Experiments}
 \label{sec:results}
