@@ -101,8 +101,8 @@ rounds 2 + 3 (weight 0.7 on round 3)\\+ test-scale dual softmax};
 \draw[arr, dashed] (st.west) to[bend left=35] (q.west);
 \end{tikzpicture}
 \caption{Overall framework, from the five reviews and the product metadata to the ten product IDs. The dashed loop
-(self-training) is run three times and produces the candidate pools v6, v7 and v8; the final fusion uses the v7 and v8
-pools.}
+(self-training) is run three times, and each round produces a new candidate pool; the final fusion uses the pools of
+rounds 2 and 3.}
 \label{fig:framework}
 \end{figure}
 
@@ -304,6 +304,7 @@ MLP, meta and all averaged & 0.7400$^\ast$ & 0.7670$^\ast$ & 0.8751 \\
 Final + list-attention ranker & 0.7378 & 0.7830 & 0.8753 \\
 Final, rankers also trained on test pseudo-labels & 0.7392 & 0.7700 & 0.8754 \\
 Final + one-product-one-query assignment & -- & -- & 0.8758 \\
+\bottomrule
 \end{tabular}
 \end{table}
 
@@ -388,8 +389,6 @@ The reviews never name the brand, but they describe thick glass bottles with a t
 and one reviewer quotes the words ``improved design'', which also appear in the feature text of the gold product. Other
 useful details, such as the included brush, the second bottle and the wide mouth that needs no funnel, come late in long
 reviews and are lost to the cross-encoders, which read at most 40 words per review.
-This is the kind of case cross-encoders are made for: they compare attributes token by token, where a single vector
-and a bag of words average them away.
 
 \paragraph{Failure: a shoe rack.} The gold product is a SONGMICS 7-tier fabric shoe cabinet with a dust cover. It is
 rank 31 in stage 1 and rank 12 after fusion, just outside the top 10. Two of the first three predictions are SONGMICS
@@ -413,7 +412,10 @@ failure confuses two wooden salt mills (Cole \& Mason Keswick and Oxford, final 
 The pipeline is heavy: about 22 GPU-hours on an 8 GB consumer GPU and about 36 GPU-hours on an L4. The dual-softmax
 temperature and the last ensemble choices were made with leaderboard feedback, because our validation set cannot show
 test-scale effects; this carries a small risk of overfitting the public part of the test set. The remaining errors
-are dominated by stage-1 recall misses and by a bias towards seen products when the gold product is unseen.
+are dominated by stage-1 recall misses and by a bias towards seen products when the gold product is unseen. Both
+point to the next steps: scoring the whole candidate pool, not only its top 50, with the large cross-encoder, and a
+validation split whose seen products carry as many known reviews as in the test set, so that seen-product features
+can be calibrated on validation instead of on the leaderboard.
 
 The main lesson of the project is that review-to-product matching is really two problems. Seen products are best
 matched through their known reviews and review dates, unseen products through a careful reading of the metadata by
