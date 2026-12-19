@@ -129,8 +129,8 @@ stage-1 score is a weighted sum of per-query z-scores.
 The last step of stage 1 uses time. Reviews of one product are written in a limited period, so for a seen product we
 compute the gap between the median query date and the median known-review date. The final pool is the union of the
 top 100 by stage-1 score and the top 100 by stage-1 score plus a date term, about 130 products per query. Date and
-rating agreement with the known reviews was the largest single improvement of the project (0.7484 $\rightarrow$
-0.7967 on the leaderboard).
+rating agreement with the known reviews was the largest single improvement of the project: the same pipeline scores
+0.7484 without it and 0.7967 with it on the leaderboard.
 
 \subsection{Stage 2: cross-encoder re-rankers}
 A cross-encoder reads the query and the product text together, so it can compare details that a single vector
@@ -192,8 +192,9 @@ gets more negatives from a larger batch. Fine-tuning raised the validation Recal
 
 \paragraph{Cross-encoders.} Each training list holds the gold product and seven hard negatives sampled from the stage-1
 pool, and the loss is ListNet over the list. On MiniLM-L12 we compared the three learning-to-rank losses discussed in
-class: point-wise binary cross-entropy (0.6880), pair-wise RankNet (0.6850) and list-wise ListNet (0.6905). We kept
-ListNet. For the review-aware models, each training instance is split 3/2 at random, and with probability 0.5 the two
+class: point-wise binary cross-entropy (0.6880), pair-wise RankNet (0.6850) and list-wise ListNet (0.6905). The
+differences are smaller than the standard error of 0.01, so the choice of loss hardly matters here; we kept ListNet
+because its objective matches the task of ranking one gold product within a list. For the review-aware models, each training instance is split 3/2 at random, and with probability 0.5 the two
 held-out reviews are attached to the gold product (seen case) or not (unseen case). Negatives that are training products
 always carry two of their own reviews, so the presence of reviews alone does not reveal the answer. DeBERTa-v3-large
 uses the same recipe with learning rate $10^{-5}$ for two epochs and gradient accumulation over 16 lists.
@@ -254,7 +255,8 @@ Hybrid BM25 + fine-tuned dense & 0.6405 & 0.6421 \\
 BM25 over metadata with known reviews appended (document expansion) & -- & 0.5538 \\
 Stage 1 with known-review bonus + MiniLM-L12 + dual softmax & 0.6360 & 0.7478 \\
 + review-aware cross-encoder (fixed two known reviews) & 0.6345 & 0.7589 \\
-+ date and rating agreement with known reviews & 0.6130 & 0.7967 \\
+Stage 1 with GCN product vectors and hubness correction (v4) & 0.6425 & 0.7484 \\
+v4 + date and rating agreement with known reviews & 0.6130 & 0.7967 \\
 \midrule
 \multicolumn{3}{@{}l}{\emph{Learning to rank and self-training}}\\
 Time-aware pool + LambdaRank fusion (v6) & 0.7113$^\dagger$ & 0.8000 \\
@@ -279,7 +281,7 @@ retrieval is \emph{below} BM25 (0.4290). Contriever was trained on question--pas
 experience (``my kids love it'', ``broke after a week'') rather than the attributes written in the metadata.
 Fine-tuning on review-to-product pairs fixes this (0.5895), and the hybrid of the two is better than either (0.6421),
 because BM25 and the dense model fail on different queries. Learning to rank enters at two levels: list-wise
-fine-tuning of the cross-encoders, where ListNet beat point-wise and pair-wise losses, and LambdaRank fusion of all
+fine-tuning of the cross-encoders, where the three losses performed about equally, and LambdaRank fusion of all
 scores, which replaced our hand-tuned score weights. LambdaRank matched the hand-tuned system with fewer rules
 (0.8000) and, with more features and regularisation, reached 0.8244.
 
@@ -352,10 +354,38 @@ effect that a 2,000-query validation set cannot show, which is also why the dual
 on the leaderboard. From this point on we only accepted changes that improved the leaderboard by clearly more than its
 noise, and we kept the simpler model when they did not.
 
-\paragraph{Other negative results.} A classifier that predicts whether the product is seen (AUC 0.77) did not help as a
-gate between two specialised models, although an oracle gate would add eight points. Sinkhorn normalisation instead of
-the dual softmax (0.8627), deeper re-ranking (top 100 instead of 50), an ensemble of three bi-encoders, label
-propagation of categories over the product graph and a dedicated review-to-review encoder did not help either.
+\subsection{What did not work}
+Table~\ref{tab:neg} lists further attempts that we dropped, each against the same system without the change. Most
+differences are within noise, so we read them as ``no gain'' rather than ``harmful''; only Sinkhorn is clearly worse.
+The reasons are our interpretation, not separately tested. Two patterns appear. Changes that re-use information the
+system already has (categories, similar encoders, its own pseudo-labels) add nothing, whereas the changes that helped
+brought a new signal, such as review dates, or a stronger reader, such as DeBERTa-v3-large. And hard decisions are
+risky: a wrong seen/unseen gate removes the gold product completely, while a soft feature only lowers its score.
+
+\begin{table}[t]
+\caption{Unsuccessful attempts (Recall@10, with the change vs.\ without it).}
+\label{tab:neg}
+\footnotesize
+\begin{tabular}{@{}p{4.1cm}p{3.1cm}p{5.6cm}@{}}
+\toprule
+Attempt & Result & Likely reason \\
+\midrule
+Category match from label propagation & Val 0.6405 vs.\ 0.6405 & The text scores already separate categories; the hard
+cases lie within one category. \\
+Bi-encoder with stage-1 mined negatives & Val 0.6365 vs.\ 0.6405 & Many mined negatives are near-duplicates of the gold
+product. \\
+Ensemble of three bi-encoders & Val 0.6450 vs.\ 0.6465 & Same base model and data, so the errors are correlated. \\
+Re-ranking the top 100, not 50 & Val 0.6885 vs.\ 0.6905 & Adds many distractors for few additional gold products. \\
+Review-to-review encoder & ValB 0.5790 vs.\ 0.5820 & BM25 over known reviews already finds the shared words. \\
+Seen/unseen classifier as a gate & AUC 0.77, no gain & Too many wrong decisions; an oracle gate would add 8 points. \\
+Re-training on all 20,000 instances & Kaggle 0.8225 vs.\ 0.8216 & Only 2,000 more labels next to 6,110 pseudo-labels. \\
+Sinkhorn instead of dual softmax & Kaggle 0.8627 vs.\ 0.8717 & Our version only penalises products whose total claim
+exceeds one, so weaker competition is ignored. \\
+Fourth self-training round (ELECTRA) & Kaggle 0.8734 vs.\ 0.8734 & New pseudo-labels mostly repeat what the models
+already predict. \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Case Study}
 \label{sec:case}
@@ -370,29 +400,36 @@ features cannot separate them: the per-review dense and BM25 maxima of the gold 
 are almost equal, and so is their title coverage (0.38 vs.\ 0.39). The two DeBERTa-v3-large re-rankers, however, give
 the gold product per-query z-scores of 2.8 (metadata) and 4.0 (review-aware), against $-0.3$ and 0.5 for the stage-1
 favourite, and the fusion model moves it to rank 1.
-\textit{[Author: one sentence on which review details point to this product, e.g.\ the pack size, the brush or the
-capacity.]}
+The reviews never name the brand, but they describe thick glass bottles with a trigger that gives a spray or a stream,
+and one reviewer quotes the words ``improved design'', which also appear in the feature text of the gold product. Other
+useful details, such as the included brush, the second bottle and the wide mouth that needs no funnel, come late in long
+reviews and are lost to the cross-encoders, which read at most 40 words per review.
 This is the kind of case cross-encoders are made for: they compare attributes token by token, where a single vector
 and a bag of words average them away.
 
 \paragraph{Failure: a shoe rack.} The gold product is a SONGMICS 7-tier fabric shoe cabinet with a dust cover. It is
-rank 31 in stage 1 and rank 12 after fusion, just outside the top 10. The first predictions are SONGMICS 10-tier racks
-with a dust cover from the same store, and both are seen products. The metadata of these products differs only in the
+rank 31 in stage 1 and rank 12 after fusion, just outside the top 10. Two of the first three predictions are SONGMICS
+10-tier racks with a dust cover from the same store, and both are seen products. The metadata of these products differs only in the
 number of tiers and pairs, and the review-aware DeBERTa score prefers the 10-tier rack (z-score 1.6 vs.\ $-0.7$ for the
 gold product).
-\textit{[Author: one sentence on what the reviews say, e.g.\ whether any review states the number of tiers or
-pairs.]}
+No review states the number of tiers. The only hints are indirect: one reviewer estimates that the rack holds up to 42
+shoes and calls it dark grey, but the 40-word limit cuts this review just before the colour. The other reviews (big,
+light, zippered cover, many small poles to assemble) fit every rack of this product line. The review dates mislead as
+well: the median dates of the query and of the known reviews of the top prediction are only ten weeks apart.
+
 Two weaknesses show here. Variants of one product line (size, colour, pack size) are near-duplicates, and unless a
-review states the distinguishing number, the task is ambiguous even for a human reader. In addition, a seen product
-carries evidence that an unseen product cannot have, so when the gold product is unseen, a similar seen product from the
-same store is preferred too often. Our validation design limits this bias but does not remove it. A similar failure
-confuses two wooden salt mills of the same brand (Cole \& Mason Keswick and Oxford, final rank 11).
+review states the distinguishing number, the task is ambiguous even for a human reader. This is not the most common
+error, however: a product from the gold product's store is ranked first in only 9 of the 222 in-pool failures and
+appears in the top 10 in 39. The second weakness is more general. A seen product carries evidence that an unseen product
+cannot have, and in 156 of the 222 failures (70\%) the first prediction is a seen product, although only 36\% of the
+catalog is seen in this split. Our validation design limits this bias but does not remove it. A similar same-brand
+failure confuses two wooden salt mills (Cole \& Mason Keswick and Oxford, final rank 11).
 
 \section{Limitations and Conclusion}
 The pipeline is heavy: about 22 GPU-hours on an 8 GB consumer GPU and about 36 GPU-hours on an L4. The dual-softmax
 temperature and the last ensemble choices were made with leaderboard feedback, because our validation set cannot show
 test-scale effects; this carries a small risk of overfitting the public part of the test set. The remaining errors
-are dominated by stage-1 recall misses and by variants of the same product line.
+are dominated by stage-1 recall misses and by a bias towards seen products when the gold product is unseen.
 
 The main lesson of the project is that review-to-product matching is really two problems. Seen products are best
 matched through their known reviews and review dates, unseen products through a careful reading of the metadata by
