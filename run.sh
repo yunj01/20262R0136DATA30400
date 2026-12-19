@@ -57,7 +57,7 @@ run rr_revelectra_st3 v7_train.py --model rev --pseudo $O/pseudo_v8.json --tag _
 M=meta:reranker_listwise_electra_st3:v9_pairs_electra_meta,rev:reranker_rev2_electra_st3:v9_pairs_electra_rev
 for p in v7 v8; do run electra3_$p v8_extra_ce.py --prefix $p --out ce_electra3 --models $M; done
 
-# ---- 7. DeBERTa-v3-large list-wise re-ranker (SageMaker GPU, see notebooks/bda_bigce.ipynb) ----
+# ---- 7. DeBERTa-v3-large list-wise re-ranker (SageMaker GPU, see src/aws_bigce.py) ----
 # python aws_bigce.py --model meta   -> outputs/big_meta_{v7,v8}_{valA,valB,valA3,test}.npy   (~24 GB GPU)
 # python aws_bigce.py --model rev    -> outputs/big_rev_{v7,v8}_{valA,valB,valA3,test}.npy
 #   test scoring split across machines: --splits test --chunks 0-4 (one GPU), --chunks 5-10 (another), then rerun
@@ -65,7 +65,7 @@ for p in v7 v8; do run electra3_$p v8_extra_ce.py --prefix $p --out ce_electra3 
 # Without a 24 GB GPU, use our precomputed DeBERTa scores (precomputed/*.npz, aligned to the current pools):
 [ -f $O/big_rev_v8_test.npy ] || "$PY" ../scripts/use_precomputed.py
 
-# ---- 8. LambdaRank with the extra scores, two round counts averaged, round ensemble + dual softmax ----
+# ---- 8. LambdaRank with the extra scores, two round counts averaged ----
 MORE="{p}_ce_electra3_{s},big_meta_{p}_{s}"
 for p in v7 v8; do
   run ltrE3B_$p  v6_ltr.py --prefix $p $LTR --more "$MORE" --more-tag E3B
